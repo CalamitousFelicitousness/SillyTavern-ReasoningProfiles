@@ -1,0 +1,104 @@
+# SillyTavern Reasoning Profiles
+
+A SillyTavern third-party extension that injects per-provider reasoning and thinking parameters into chat completion requests. Use this when SillyTavern's built-in "Reasoning Effort" dropdown does not match the request shape your provider expects.
+
+## Scope (v1)
+
+**This extension only works with the Custom (OpenAI-compatible) chat completion source.** Other providers (Claude, Z.AI, Moonshot, NanoGPT, etc.) have their own baked-in reasoning handling in the SillyTavern backend and don't forward arbitrary body fields from the frontend. Supporting them would require per-provider backend changes.
+
+If you're using Anthropic Claude or Z.AI directly through SillyTavern's dedicated provider slots, use SillyTavern's built-in reasoning controls instead. If you're routing those models through the Custom provider (e.g. via an OpenAI-compatible proxy like AIHubMix, OpenRouter, or BytePlus), this extension is for you.
+
+## Why this exists
+
+Different providers use different JSON shapes to control reasoning depth:
+
+| Provider | Request shape |
+| --- | --- |
+| OpenAI o1/o3/o5 | `reasoning_effort: "low" \| "medium" \| "high"` (top level) |
+| Anthropic Claude | `thinking: { type: "enabled", budget_tokens: N }` |
+| BytePlus Seed 2.0 | `thinking: { type: "enabled" }` paired with `reasoning: { effort: "minimal" \| "low" \| "medium" \| "high" }` |
+| Z.AI GLM-4.5 / 4.6 | `thinking: { type: "enabled" \| "disabled" }` |
+| Qwen3 (various routers) | `chat_template_kwargs: { enable_thinking: true \| false }` |
+
+SillyTavern's built-in dropdown only sends the OpenAI-style `reasoning_effort` field. When using providers that expect one of the other shapes via the Custom provider slot, users typically have to hand-edit YAML under "Include Body Parameters" for every change. This extension centralizes the control surface and injects the correct shape right before the request is sent.
+
+## Installation
+
+1. In SillyTavern, open Extensions (the cubes icon at the top).
+2. Click "Install Extension".
+3. Paste the repository URL: `https://github.com/CalamitousFelicitousness/SillyTavern-ReasoningProfiles`
+4. Reload SillyTavern.
+5. Open the Extensions panel and find "Reasoning Profiles".
+
+The extension must be cloned into a folder named exactly `SillyTavern-ReasoningProfiles` under `public/scripts/extensions/third-party/`. The SillyTavern third-party installer does this for you.
+
+## Usage
+
+1. Open the Reasoning Profiles drawer in the Extensions panel.
+2. Enable "Reasoning profile injection".
+3. Pick a profile that matches your provider from the dropdown, or leave "Auto-select profile" on to have the extension pick one based on your current chat completion source and model.
+4. Adjust the profile's controls (thinking on/off, effort level, budget tokens, etc.).
+5. Expand the "Preview injected body" section to see exactly what JSON patch will be merged into the next chat completion request.
+
+## Shipped profiles
+
+- **OpenAI reasoning_effort** - auto / low / medium / high. Set to `auto` to leave whatever the built-in dropdown produced untouched.
+- **Anthropic thinking + budget** - toggle `thinking.type` and set `budget_tokens`. Strips `reasoning_effort` from the request.
+- **BytePlus Seed** - paired `thinking` + `reasoning.effort`. Toggling thinking off auto-clamps effort to `minimal` because the BytePlus API rejects other combinations.
+- **Z.AI GLM** - simple `thinking` on/off toggle.
+- **Qwen3 chat_template_kwargs** - routes `enable_thinking` via `chat_template_kwargs` for Qwen3 models through OpenAI-compatible routers.
+- **Raw YAML (escape hatch)** - paste any YAML or JSON object and it will be merged into the request body. Use this for providers that are not yet profiled.
+
+## Auto-detect rules
+
+When "Auto-select profile" is enabled, the extension listens for chat completion source and model changes and switches profiles based on:
+
+| Profile | Triggers when |
+| --- | --- |
+| OpenAI reasoning_effort | Source is OpenAI, or the model name matches `o1`, `o3`, `o5` |
+| Anthropic thinking + budget | Source is Claude |
+| BytePlus Seed | Source is Custom and the custom URL contains `byteplus.com` or `bytepluses.com` |
+| Z.AI GLM | Source is Z.AI, or the Custom URL contains `z.ai` or `bigmodel.cn` |
+| Qwen3 chat_template_kwargs | Any active model ID matches `qwen3` or `qwen-3` |
+
+Auto-detect only changes the preselected profile. Your per-profile control values are never overwritten.
+
+## How injection works
+
+The extension hooks SillyTavern's `CHAT_COMPLETION_SETTINGS_READY` event, runs the selected profile's `apply()` function on a fresh patch object, and then merges that patch into the request's `custom_include_body` field (a YAML string that SillyTavern's backend parses and forwards to the upstream). If you already have YAML in that field for other reasons, the profile's fields are merged on top - profile keys win on conflict.
+
+The Custom provider's request whitelist on the backend drops `reasoning_effort` entirely, so there's no stray field to clean up. The extension's hook fires after all of SillyTavern's provider-specific request assembly, so profile fields always have the last word.
+
+## Adding a profile
+
+Profiles live in `profiles.js` as plain objects in a frozen array. Adding a new provider is one object literal:
+
+```javascript
+{
+    id: 'my-provider',
+    displayName: 'My Provider',
+    description: 'What it does.',
+    controls: [
+        { key: 'thinking', type: 'toggle', label: 'Enable thinking', default: true },
+    ],
+    apply(generate_data, values) {
+        generate_data.my_custom_field = values.thinking;
+        delete generate_data.reasoning_effort;
+    },
+    detect(oai_settings) {
+        return oai_settings?.chat_completion_source === 'my-source';
+    },
+}
+```
+
+Control types: `toggle` (checkbox), `select` (dropdown), `number` (numeric input), `text` (textarea). Each profile can optionally declare a `normalize(values)` function to clamp invalid combinations before they are applied.
+
+Pull requests adding profiles are welcome.
+
+## Compatibility
+
+Requires SillyTavern with the `CHAT_COMPLETION_SETTINGS_READY` event (present in recent versions). No backend changes and no external dependencies. Uninstalling the extension leaves no residue.
+
+## License
+
+AGPL-3.0 - see the LICENSE file.

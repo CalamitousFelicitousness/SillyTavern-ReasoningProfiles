@@ -1,0 +1,277 @@
+/**
+ * Reasoning profile registry.
+ *
+ * Each profile describes how to control reasoning/thinking for a specific
+ * provider family. Adding a new profile = appending one object literal to
+ * the `profiles` array below. No ST imports here - pure data + pure functions.
+ *
+ * Profile shape:
+ *   {
+ *     id:          string, stable key persisted in settings
+ *     displayName: string, shown in the profile dropdown
+ *     description: string, shown below the dropdown
+ *     controls:    Array of control descriptors (see below)
+ *     normalize?:  (values) => sanitized values. Pure. Called in UI and apply.
+ *     apply:       (generate_data, values, ctx) => void. Mutates in place.
+ *     detect?:     (oai_settings) => boolean. Used by auto-detect.
+ *   }
+ *
+ * Control descriptor shape:
+ *   {
+ *     key:      string, storage key under settings.values[profileId]
+ *     type:     'toggle' | 'select' | 'number' | 'text'
+ *     label:    string
+ *     default:  any
+ *     options?: string[]  (for 'select')
+ *     min?:     number    (for 'number')
+ *     max?:     number    (for 'number')
+ *     step?:    number    (for 'number')
+ *     placeholder?: string (for 'text')
+ *   }
+ *
+ * The apply function receives `ctx` with { source, model } pulled from
+ * generate_data so profiles can no-op on irrelevant combos without
+ * re-reading ST settings.
+ */
+
+/**
+ * Resolve a stored value for a control, falling back to its default.
+ * @param {object} values
+ * @param {object} control
+ */
+function v(values, control) {
+    const val = values?.[control.key];
+    return val === undefined ? control.default : val;
+}
+
+/**
+ * Minimal YAML-ish parser. Handles the common case of top-level keys + one
+ * level of nested mappings + scalars. Falls back to JSON.parse for objects
+ * already in JSON form. Not a spec-compliant parser - just enough for
+ * hand-written reasoning parameter blocks. Exported so the hook listener
+ * can read/merge existing custom_include_body strings.
+ * @param {string} input
+ * @returns {object}
+ */
+export function parseSimpleYaml(input) {
+    if (!input || typeof input !== 'string') return {};
+    const trimmed = input.trim();
+    if (!trimmed) return {};
+    // JSON pass-through
+    if (trimmed.startsWith('{')) {
+        try { return JSON.parse(trimmed); } catch { /* fall through */ }
+    }
+
+    const result = {};
+    const lines = trimmed.split(/\r?\n/);
+    let currentKey = null;
+    let currentObj = null;
+
+    const coerce = (raw) => {
+        const s = raw.trim();
+        if (s === '') return '';
+        if (s === 'true') return true;
+        if (s === 'false') return false;
+        if (s === 'null' || s === '~') return null;
+        if (/^-?\d+$/.test(s)) return parseInt(s, 10);
+        if (/^-?\d*\.\d+$/.test(s)) return parseFloat(s);
+        // Strip quotes
+        if ((s.startsWith('"') && s.endsWith('"')) || (s.startsWith("'") && s.endsWith("'"))) {
+            return s.slice(1, -1);
+        }
+        return s;
+    };
+
+    for (const rawLine of lines) {
+        if (!rawLine.trim() || rawLine.trim().startsWith('#')) continue;
+        const indent = rawLine.length - rawLine.trimStart().length;
+        const line = rawLine.trim();
+        const colon = line.indexOf(':');
+        if (colon === -1) continue;
+        const key = line.slice(0, colon).trim();
+        const value = line.slice(colon + 1);
+
+        if (indent === 0) {
+            if (value.trim() === '') {
+                // Start of nested mapping
+                currentKey = key;
+                currentObj = {};
+                result[key] = currentObj;
+            } else {
+                result[key] = coerce(value);
+                currentKey = null;
+                currentObj = null;
+            }
+        } else if (currentObj) {
+            currentObj[key] = coerce(value);
+        }
+    }
+    return result;
+}
+
+export const profiles = Object.freeze([
+    {
+        id: 'openai-effort',
+        displayName: 'OpenAI reasoning_effort',
+        description: 'Standard OpenAI format for o1/o3/o5 and any provider that accepts top-level reasoning_effort.',
+        controls: [
+            {
+                key: 'effort',
+                type: 'select',
+                label: 'Effort',
+                options: ['auto', 'low', 'medium', 'high'],
+                default: 'auto',
+            },
+        ],
+        apply(generateData, values) {
+            const effort = v(values, this.controls[0]);
+            if (effort === 'auto') {
+                // Leave whatever ST already set (or didn't set)
+                return;
+            }
+            generateData.reasoning_effort = effort;
+        },
+        detect(oai) {
+            if (oai?.chat_completion_source === 'openai') return true;
+            const model = String(oai?.openai_model || '');
+            return /^(o1|o3|o5)/i.test(model);
+        },
+    },
+
+    {
+        id: 'anthropic-thinking-budget',
+        displayName: 'Anthropic thinking + budget',
+        description: 'Claude extended thinking. Budget is in tokens.',
+        controls: [
+            { key: 'thinking', type: 'toggle', label: 'Enable thinking', default: true },
+            { key: 'budget', type: 'number', label: 'Budget tokens', default: 8192, min: 0, max: 64000, step: 256 },
+        ],
+        apply(generateData, values) {
+            const thinking = v(values, this.controls[0]);
+            const budget = v(values, this.controls[1]);
+            if (thinking) {
+                generateData.thinking = { type: 'enabled', budget_tokens: Number(budget) || 0 };
+            } else {
+                generateData.thinking = { type: 'disabled' };
+            }
+        },
+        detect(oai) {
+            return oai?.chat_completion_source === 'claude';
+        },
+    },
+
+    {
+        id: 'byteplus-seed',
+        displayName: 'BytePlus Seed (thinking + reasoning.effort)',
+        description: 'BytePlus ModelArk Seed 2.0 paired fields. thinking=disabled forces effort=minimal. Note: on Seed-2.0-Pro, reasoning_content is a summary - reasoning_tokens reflect the summary length, not the underlying depth set by effort.',
+        controls: [
+            {
+                key: 'thinking',
+                type: 'select',
+                label: 'Thinking mode',
+                options: ['enabled', 'disabled', 'auto'],
+                default: 'enabled',
+            },
+            {
+                key: 'effort',
+                type: 'select',
+                label: 'Reasoning effort',
+                options: ['minimal', 'low', 'medium', 'high'],
+                default: 'medium',
+            },
+        ],
+        normalize(values) {
+            const out = { ...values };
+            // Migrate older boolean values from when thinking was a toggle
+            if (out.thinking === true) out.thinking = 'enabled';
+            if (out.thinking === false) out.thinking = 'disabled';
+            if (out.thinking === 'disabled') {
+                out.effort = 'minimal';
+            }
+            return out;
+        },
+        apply(generateData, values) {
+            const normalized = this.normalize(values);
+            const thinking = v(normalized, this.controls[0]);
+            const effort = v(normalized, this.controls[1]);
+            generateData.thinking = { type: thinking };
+            generateData.reasoning = { effort };
+        },
+        detect(oai) {
+            if (oai?.chat_completion_source !== 'custom') return false;
+            const url = String(oai?.custom_url || '');
+            return /byteplus(es)?\.com/i.test(url);
+        },
+    },
+
+    {
+        id: 'zai-glm',
+        displayName: 'Z.AI GLM (thinking toggle)',
+        description: 'Z.AI GLM-4.5 / 4.6 style thinking on/off.',
+        controls: [
+            { key: 'thinking', type: 'toggle', label: 'Enable thinking', default: true },
+        ],
+        apply(generateData, values) {
+            const thinking = v(values, this.controls[0]);
+            generateData.thinking = { type: thinking ? 'enabled' : 'disabled' };
+        },
+        detect(oai) {
+            if (oai?.chat_completion_source === 'zai') return true;
+            if (oai?.chat_completion_source === 'custom') {
+                const url = String(oai?.custom_url || '');
+                return /z\.ai|bigmodel\.cn/i.test(url);
+            }
+            return false;
+        },
+    },
+
+    {
+        id: 'qwen3-template-kwargs',
+        displayName: 'Qwen3 chat_template_kwargs',
+        description: 'Routes Qwen3 enable_thinking via chat_template_kwargs.',
+        controls: [
+            { key: 'thinking', type: 'toggle', label: 'Enable thinking', default: true },
+        ],
+        apply(generateData, values) {
+            const thinking = v(values, this.controls[0]);
+            generateData.chat_template_kwargs = {
+                ...(generateData.chat_template_kwargs || {}),
+                enable_thinking: !!thinking,
+            };
+        },
+        detect(oai) {
+            const candidates = [
+                oai?.custom_model,
+                oai?.openrouter_model,
+                oai?.chutes_model,
+                oai?.siliconflow_model,
+                oai?.nanogpt_model,
+                oai?.aimlapi_model,
+                oai?.aihubmix_model,
+            ];
+            return candidates.some((m) => m && /qwen-?3/i.test(String(m)));
+        },
+    },
+
+    {
+        id: 'raw-yaml',
+        displayName: 'Raw YAML (escape hatch)',
+        description: 'Paste any JSON/YAML object and it will be merged into the request body. Use for providers not yet profiled.',
+        controls: [
+            {
+                key: 'body',
+                type: 'text',
+                label: 'Body fragment (YAML or JSON)',
+                default: '',
+                placeholder: 'thinking:\n  type: enabled',
+            },
+        ],
+        apply(generateData, values) {
+            const raw = v(values, this.controls[0]);
+            const parsed = parseSimpleYaml(raw);
+            if (parsed && typeof parsed === 'object') {
+                Object.assign(generateData, parsed);
+            }
+        },
+    },
+]);

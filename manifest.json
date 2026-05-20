@@ -1,0 +1,11 @@
+{
+    "display_name": "Reasoning Profiles",
+    "loading_order": 100,
+    "requires": [],
+    "optional": [],
+    "js": "index.js",
+    "css": "",
+    "author": "CalamitousFelicitousness",
+    "version": "1.0.0",
+    "homePage": "https://github.com/CalamitousFelicitousness/SillyTavern-ReasoningProfiles"
+}

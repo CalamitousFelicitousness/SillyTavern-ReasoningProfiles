@@ -1,0 +1,43 @@
+<div id="reasoning_profiles_container" class="extension_container">
+    <div class="inline-drawer">
+        <div class="inline-drawer-toggle inline-drawer-header">
+            <b>Reasoning Profiles</b>
+            <div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div>
+        </div>
+        <div class="inline-drawer-content">
+            <p>
+                <small>
+                    Injects per-provider reasoning/thinking parameters into chat completion requests.
+                    Use this when SillyTavern's built-in "Reasoning Effort" dropdown doesn't match the
+                    shape your provider expects (e.g. Anthropic <code>thinking.budget_tokens</code>,
+                    BytePlus Seed paired <code>thinking</code> + <code>reasoning.effort</code>).
+                </small>
+            </p>
+
+            <label class="checkbox_label">
+                <input id="rp_enabled" type="checkbox" />
+                <span>Enable reasoning profile injection</span>
+            </label>
+
+            <label class="checkbox_label" style="margin-top: 6px;">
+                <input id="rp_autodetect" type="checkbox" />
+                <span>Auto-select profile from current provider / model</span>
+            </label>
+
+            <div style="margin-top: 10px;">
+                <label for="rp_profile_id"><b>Profile</b></label>
+                <select id="rp_profile_id" class="text_pole"></select>
+                <div id="rp_profile_description" class="justifyLeft" style="margin-top: 4px;">
+                    <small></small>
+                </div>
+            </div>
+
+            <div id="rp_controls_mount" style="margin-top: 10px;"></div>
+
+            <details id="rp_preview" style="margin-top: 10px;">
+                <summary><small>Preview injected body</small></summary>
+                <pre id="rp_preview_body" style="white-space: pre-wrap; font-size: 0.85em; background: var(--SmartThemeBlurTintColor, rgba(0,0,0,0.2)); padding: 6px; border-radius: 4px; margin-top: 4px;"></pre>
+            </details>
+        </div>
+    </div>
+</div>
