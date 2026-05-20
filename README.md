@@ -15,7 +15,8 @@ Different providers use different JSON shapes to control reasoning depth:
 | Provider | Request shape |
 | --- | --- |
 | OpenAI o1/o3/o5 | `reasoning_effort: "low" \| "medium" \| "high"` (top level) |
-| Anthropic Claude | `thinking: { type: "enabled", budget_tokens: N }` |
+| Anthropic Claude (3.7 / Opus 4 / Sonnet 4 / Haiku 4.5) | `thinking: { type: "enabled", budget_tokens: N }` |
+| Anthropic Claude (Opus 4.6+ / Sonnet 4.6 / Opus 4.7) | `thinking: { type: "adaptive" }` paired with `output_config: { effort: "low" \| "medium" \| "high" \| "max" }` |
 | BytePlus Seed 2.0 | `thinking: { type: "enabled" }` paired with `reasoning: { effort: "minimal" \| "low" \| "medium" \| "high" }` |
 | Z.AI GLM-4.5 / 4.6 | `thinking: { type: "enabled" \| "disabled" }` |
 | Qwen3 (various routers) | `chat_template_kwargs: { enable_thinking: true \| false }` |
@@ -43,7 +44,7 @@ The extension must be cloned into a folder named exactly `SillyTavern-ReasoningP
 ## Shipped profiles
 
 - **OpenAI reasoning_effort** - auto / low / medium / high. Set to `auto` to leave whatever the built-in dropdown produced untouched.
-- **Anthropic thinking + budget** - toggle `thinking.type` and set `budget_tokens`. Strips `reasoning_effort` from the request.
+- **Anthropic thinking (adaptive / enabled / disabled)** - mode selector covers both Claude shapes. `enabled` mode sets `thinking: { type: "enabled", budget_tokens: N }` (for 3.7 / Opus 4 / Sonnet 4 / Haiku 4.5). `adaptive` mode sets `thinking: { type: "adaptive" }` and `output_config.effort` to `low` / `medium` / `high` / `max` (for Opus 4.6+ / Sonnet 4.6 / Opus 4.7, which reject `type=enabled`). `disabled` sends `thinking: { type: "disabled" }`.
 - **BytePlus Seed** - paired `thinking` + `reasoning.effort`. Toggling thinking off auto-clamps effort to `minimal` because the BytePlus API rejects other combinations.
 - **Z.AI GLM** - simple `thinking` on/off toggle.
 - **Qwen3 chat_template_kwargs** - routes `enable_thinking` via `chat_template_kwargs` for Qwen3 models through OpenAI-compatible routers.
@@ -56,7 +57,7 @@ When "Auto-select profile" is enabled, the extension listens for chat completion
 | Profile | Triggers when |
 | --- | --- |
 | OpenAI reasoning_effort | Source is OpenAI, or the model name matches `o1`, `o3`, `o5` |
-| Anthropic thinking + budget | Source is Claude |
+| Anthropic thinking (adaptive / enabled / disabled) | Source is Claude |
 | BytePlus Seed | Source is Custom and the custom URL contains `byteplus.com` or `bytepluses.com` |
 | Z.AI GLM | Source is Z.AI, or the Custom URL contains `z.ai` or `bigmodel.cn` |
 | Qwen3 chat_template_kwargs | Any active model ID matches `qwen3` or `qwen-3` |

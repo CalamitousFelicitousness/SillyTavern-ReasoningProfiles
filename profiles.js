@@ -140,16 +140,42 @@ export const profiles = Object.freeze([
 
     {
         id: 'anthropic-thinking-budget',
-        displayName: 'Anthropic thinking + budget',
-        description: 'Claude extended thinking. Budget is in tokens.',
+        displayName: 'Anthropic thinking (adaptive / enabled / disabled)',
+        description: 'Claude extended thinking. Use "adaptive" + effort for Opus 4.6+, Sonnet 4.6, Opus 4.7. Use "enabled" + budget_tokens for Claude 3.7, Opus 4, Sonnet 4, Haiku 4.5. "disabled" turns it off.',
         controls: [
-            { key: 'thinking', type: 'toggle', label: 'Enable thinking', default: true },
-            { key: 'budget', type: 'number', label: 'Budget tokens', default: 8192, min: 0, max: 64000, step: 256 },
+            {
+                key: 'mode',
+                type: 'select',
+                label: 'Mode',
+                options: ['adaptive', 'enabled', 'disabled'],
+                default: 'adaptive',
+            },
+            { key: 'budget', type: 'number', label: 'Budget tokens (enabled mode)', default: 8192, min: 1024, max: 64000, step: 256 },
+            {
+                key: 'effort',
+                type: 'select',
+                label: 'Effort (adaptive mode)',
+                options: ['low', 'medium', 'high', 'max'],
+                default: 'medium',
+            },
         ],
+        normalize(values) {
+            const out = { ...values };
+            // Migrate legacy boolean `thinking` from when this profile only had on/off + budget
+            if (out.thinking === true) out.mode = out.mode ?? 'enabled';
+            else if (out.thinking === false) out.mode = out.mode ?? 'disabled';
+            delete out.thinking;
+            return out;
+        },
         apply(generateData, values) {
-            const thinking = v(values, this.controls[0]);
-            const budget = v(values, this.controls[1]);
-            if (thinking) {
+            const normalized = this.normalize(values);
+            const mode = v(normalized, this.controls[0]);
+            const budget = v(normalized, this.controls[1]);
+            const effort = v(normalized, this.controls[2]);
+            if (mode === 'adaptive') {
+                generateData.thinking = { type: 'adaptive' };
+                generateData.output_config = { ...(generateData.output_config || {}), effort };
+            } else if (mode === 'enabled') {
                 generateData.thinking = { type: 'enabled', budget_tokens: Number(budget) || 0 };
             } else {
                 generateData.thinking = { type: 'disabled' };
