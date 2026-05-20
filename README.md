@@ -44,7 +44,7 @@ The extension must be cloned into a folder named exactly `SillyTavern-ReasoningP
 ## Shipped profiles
 
 - **OpenAI reasoning_effort** - auto / low / medium / high. Set to `auto` to leave whatever the built-in dropdown produced untouched.
-- **Anthropic thinking (adaptive / enabled / disabled)** - mode selector covers both Claude shapes. `enabled` mode sets `thinking: { type: "enabled", budget_tokens: N }` (for 3.7 / Opus 4 / Sonnet 4 / Haiku 4.5). `adaptive` mode sets `thinking: { type: "adaptive" }` and `output_config.effort` to `low` / `medium` / `high` / `max` (for Opus 4.6+ / Sonnet 4.6 / Opus 4.7, which reject `type=enabled`). `disabled` sends `thinking: { type: "disabled" }`.
+- **Anthropic thinking (adaptive / enabled / disabled)** - mode selector covers both Claude shapes. `enabled` mode sets `thinking: { type: "enabled", budget_tokens: N }` (for 3.7 / Opus 4 / Sonnet 4 / Haiku 4.5). `adaptive` mode sets `thinking: { type: "adaptive" }` and `output_config.effort` to `low` / `medium` / `high` / `xhigh` / `max` (for Opus 4.6+ / Sonnet 4.6 / Opus 4.7, which reject `type=enabled`). `disabled` sends `thinking: { type: "disabled" }`. Additional controls (adaptive mode only): `Reasoning display` toggles between full thinking blocks (`default`) and a condensed `summarized` form via `thinking.display`. `Interleaved thinking with tools` injects the `anthropic-beta: interleaved-thinking-2025-05-14` header so thinking can interleave with `tool_use` blocks. `Strip temperature / top_p / top_k` adds those keys to `custom_exclude_body` because Opus 4.7 rejects sampling parameters.
 - **BytePlus Seed** - paired `thinking` + `reasoning.effort`. Toggling thinking off auto-clamps effort to `minimal` because the BytePlus API rejects other combinations.
 - **Z.AI GLM** - simple `thinking` on/off toggle.
 - **Qwen3 chat_template_kwargs** - routes `enable_thinking` via `chat_template_kwargs` for Qwen3 models through OpenAI-compatible routers.
@@ -66,7 +66,11 @@ Auto-detect only changes the preselected profile. Your per-profile control value
 
 ## How injection works
 
-The extension hooks SillyTavern's `CHAT_COMPLETION_SETTINGS_READY` event, runs the selected profile's `apply()` function on a fresh patch object, and then merges that patch into the request's `custom_include_body` field (a YAML string that SillyTavern's backend parses and forwards to the upstream). If you already have YAML in that field for other reasons, the profile's fields are merged on top - profile keys win on conflict.
+The extension hooks SillyTavern's `CHAT_COMPLETION_SETTINGS_READY` event, runs the selected profile's `apply()` function on a fresh patch object, and then routes the patch into one of three places on the request:
+
+- Regular keys go into `custom_include_body` (merged with anything already there - profile keys win on conflict).
+- A reserved `$$_headers` object (if present) is merged into `custom_include_headers`. Use this for HTTP headers like `anthropic-beta`.
+- A reserved `$$_exclude` array (if present) is unioned into `custom_exclude_body`. Use this to drop request-body keys the upstream rejects (for example `top_k` on Opus 4.7).
 
 The Custom provider's request whitelist on the backend drops `reasoning_effort` entirely, so there's no stray field to clean up. The extension's hook fires after all of SillyTavern's provider-specific request assembly, so profile fields always have the last word.
 
@@ -93,6 +97,8 @@ Profiles live in `profiles.js` as plain objects in a frozen array. Adding a new 
 ```
 
 Control types: `toggle` (checkbox), `select` (dropdown), `number` (numeric input), `text` (textarea). Each profile can optionally declare a `normalize(values)` function to clamp invalid combinations before they are applied.
+
+Inside `apply()`, regular keys you set on `generate_data` flow to the request body. Two reserved sentinel keys route elsewhere: `generate_data.$$_headers = { 'X-Foo': 'bar' }` writes to `custom_include_headers`, and `generate_data.$$_exclude = ['top_k', 'top_p']` writes to `custom_exclude_body`.
 
 Pull requests adding profiles are welcome.
 

@@ -67,6 +67,29 @@ function currentProfile() {
 // baked-in reasoning handling and don't forward arbitrary body fields
 // - they'd need per-provider backend changes to accept injection.
 
+// Sentinel keys a profile's apply() can write to in addition to body fields.
+// They are stripped from the body patch before serialization and routed to
+// custom_include_headers and custom_exclude_body respectively.
+const SENTINEL_HEADERS = '$$_headers';
+const SENTINEL_EXCLUDE = '$$_exclude';
+
+function parseYamlArray(input) {
+    if (!input || typeof input !== 'string') return [];
+    const trimmed = input.trim();
+    if (!trimmed) return [];
+    if (trimmed.startsWith('[')) {
+        try {
+            const parsed = JSON.parse(trimmed);
+            return Array.isArray(parsed) ? parsed.map(String) : [];
+        } catch { /* fall through */ }
+    }
+    return trimmed.split(/\r?\n/)
+        .map((line) => line.trim())
+        .filter((line) => line.startsWith('-'))
+        .map((line) => line.slice(1).trim())
+        .filter(Boolean);
+}
+
 eventSource.on(event_types.CHAT_COMPLETION_SETTINGS_READY, (generate_data) => {
     try {
         const settings = extension_settings[MODULE_NAME];
@@ -91,10 +114,32 @@ eventSource.on(event_types.CHAT_COMPLETION_SETTINGS_READY, (generate_data) => {
             return;
         }
 
-        // Merge patch into existing custom_include_body YAML (profile wins)
-        const existing = parseSimpleYaml(generate_data.custom_include_body || '');
-        const merged = { ...existing, ...patch };
-        generate_data.custom_include_body = JSON.stringify(merged, null, 2);
+        // Extract sentinels before serializing the body
+        const extraHeaders = patch[SENTINEL_HEADERS];
+        const extraExclude = patch[SENTINEL_EXCLUDE];
+        delete patch[SENTINEL_HEADERS];
+        delete patch[SENTINEL_EXCLUDE];
+
+        // Body: merge patch into existing custom_include_body YAML (profile wins)
+        if (Object.keys(patch).length) {
+            const existing = parseSimpleYaml(generate_data.custom_include_body || '');
+            const merged = { ...existing, ...patch };
+            generate_data.custom_include_body = JSON.stringify(merged, null, 2);
+        }
+
+        // Headers: merge into custom_include_headers (profile wins on conflict)
+        if (extraHeaders && typeof extraHeaders === 'object' && Object.keys(extraHeaders).length) {
+            const existing = parseSimpleYaml(generate_data.custom_include_headers || '');
+            const merged = { ...existing, ...extraHeaders };
+            generate_data.custom_include_headers = JSON.stringify(merged, null, 2);
+        }
+
+        // Exclude: union into custom_exclude_body (de-duped)
+        if (Array.isArray(extraExclude) && extraExclude.length) {
+            const existing = parseYamlArray(generate_data.custom_exclude_body || '');
+            const merged = Array.from(new Set([...existing, ...extraExclude.map(String)]));
+            generate_data.custom_exclude_body = JSON.stringify(merged, null, 2);
+        }
     } catch (error) {
         console.warn(`[${MODULE_NAME}] apply failed, leaving request unchanged:`, error);
     }

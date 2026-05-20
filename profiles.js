@@ -155,8 +155,27 @@ export const profiles = Object.freeze([
                 key: 'effort',
                 type: 'select',
                 label: 'Effort (adaptive mode)',
-                options: ['low', 'medium', 'high', 'max'],
+                options: ['low', 'medium', 'high', 'xhigh', 'max'],
                 default: 'medium',
+            },
+            {
+                key: 'display',
+                type: 'select',
+                label: 'Reasoning display (adaptive mode)',
+                options: ['default', 'summarized'],
+                default: 'default',
+            },
+            {
+                key: 'interleaved',
+                type: 'toggle',
+                label: 'Interleaved thinking with tools (beta header)',
+                default: false,
+            },
+            {
+                key: 'stripSampling',
+                type: 'toggle',
+                label: 'Strip temperature / top_p / top_k (Opus 4.7 / adaptive)',
+                default: false,
             },
         ],
         normalize(values) {
@@ -172,13 +191,30 @@ export const profiles = Object.freeze([
             const mode = v(normalized, this.controls[0]);
             const budget = v(normalized, this.controls[1]);
             const effort = v(normalized, this.controls[2]);
+            const display = v(normalized, this.controls[3]);
+            const interleaved = v(normalized, this.controls[4]);
+            const stripSampling = v(normalized, this.controls[5]);
+
             if (mode === 'adaptive') {
                 generateData.thinking = { type: 'adaptive' };
+                if (display && display !== 'default') {
+                    generateData.thinking.display = display;
+                }
                 generateData.output_config = { ...(generateData.output_config || {}), effort };
+                if (stripSampling) {
+                    generateData.$$_exclude = ['temperature', 'top_p', 'top_k'];
+                }
             } else if (mode === 'enabled') {
                 generateData.thinking = { type: 'enabled', budget_tokens: Number(budget) || 0 };
             } else {
                 generateData.thinking = { type: 'disabled' };
+            }
+
+            if (interleaved) {
+                generateData.$$_headers = {
+                    ...(generateData.$$_headers || {}),
+                    'anthropic-beta': 'interleaved-thinking-2025-05-14',
+                };
             }
         },
         detect(oai) {
