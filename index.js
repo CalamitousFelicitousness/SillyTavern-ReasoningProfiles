@@ -68,10 +68,21 @@ function currentProfile() {
 // - they'd need per-provider backend changes to accept injection.
 
 // Sentinel keys a profile's apply() can write to in addition to body fields.
-// They are stripped from the body patch before serialization and routed to
-// custom_include_headers and custom_exclude_body respectively.
+// They are stripped from the body patch before serialization and routed to:
+//   $$_headers       - merged into custom_include_headers (object)
+//   $$_exclude       - unioned into custom_exclude_body (array of keys)
+//   $$_show_thoughts - temporarily overrides oai_settings.show_thoughts for
+//                      the duration of the generation. Use this when the
+//                      profile already owns the thinking on/off decision and
+//                      you want reasoning visibility to follow that.
 const SENTINEL_HEADERS = '$$_headers';
 const SENTINEL_EXCLUDE = '$$_exclude';
+const SENTINEL_SHOW_THOUGHTS = '$$_show_thoughts';
+const OVERRIDE_TOOLTIP = 'Overridden by the active Reasoning Profile. Disable the extension or pick a different profile to use this control.';
+
+// Holds the original oai_settings.show_thoughts while a generation is in flight
+// so we can restore it on GENERATION_ENDED / GENERATION_STOPPED.
+const savedShowThoughts = { value: null };
 
 function parseYamlArray(input) {
     if (!input || typeof input !== 'string') return [];
@@ -117,8 +128,19 @@ eventSource.on(event_types.CHAT_COMPLETION_SETTINGS_READY, (generate_data) => {
         // Extract sentinels before serializing the body
         const extraHeaders = patch[SENTINEL_HEADERS];
         const extraExclude = patch[SENTINEL_EXCLUDE];
+        const desiredShowThoughts = patch[SENTINEL_SHOW_THOUGHTS];
         delete patch[SENTINEL_HEADERS];
         delete patch[SENTINEL_EXCLUDE];
+        delete patch[SENTINEL_SHOW_THOUGHTS];
+
+        // show_thoughts override: save current value, set the profile's choice.
+        // Restored on GENERATION_ENDED / GENERATION_STOPPED below.
+        if (typeof desiredShowThoughts === 'boolean' && oai_settings.show_thoughts !== desiredShowThoughts) {
+            if (savedShowThoughts.value === null) {
+                savedShowThoughts.value = oai_settings.show_thoughts;
+            }
+            oai_settings.show_thoughts = desiredShowThoughts;
+        }
 
         // Body: merge patch into existing custom_include_body YAML (profile wins)
         if (Object.keys(patch).length) {
@@ -144,6 +166,63 @@ eventSource.on(event_types.CHAT_COMPLETION_SETTINGS_READY, (generate_data) => {
         console.warn(`[${MODULE_NAME}] apply failed, leaving request unchanged:`, error);
     }
 });
+
+function restoreShowThoughts() {
+    if (savedShowThoughts.value === null) return;
+    oai_settings.show_thoughts = savedShowThoughts.value;
+    savedShowThoughts.value = null;
+}
+
+eventSource.on(event_types.GENERATION_ENDED, restoreShowThoughts);
+eventSource.on(event_types.GENERATION_STOPPED, restoreShowThoughts);
+
+// ---- UI dimming ----
+//
+// When a profile owns a particular Chat Completion control, dim it visually
+// so the user knows they're configuring the value in the profile, not in
+// the main settings panel. Each profile declares an `overrides` array of CSS
+// selectors. We add an `rp-overridden` class to the closest sensible wrapper
+// and a tooltip explaining why. Removed when the extension is off, the
+// source isn't `custom`, or a different profile is active.
+
+function injectOverrideStyles() {
+    if (document.getElementById('rp-override-styles')) return;
+    const style = document.createElement('style');
+    style.id = 'rp-override-styles';
+    style.textContent = `
+        .rp-overridden {
+            opacity: 0.5;
+            pointer-events: none;
+            transition: opacity 0.15s ease;
+        }
+    `;
+    document.head.appendChild(style);
+}
+
+function refreshOverrides() {
+    document.querySelectorAll('.rp-overridden').forEach((el) => {
+        el.classList.remove('rp-overridden');
+        if (el.getAttribute('title') === OVERRIDE_TOOLTIP) {
+            el.removeAttribute('title');
+        }
+    });
+
+    const settings = extension_settings[MODULE_NAME];
+    if (!settings?.enabled) return;
+    if (oai_settings?.chat_completion_source !== 'custom') return;
+    const profile = profiles.find((p) => p.id === settings.profileId);
+    if (!profile?.overrides?.length) return;
+
+    for (const selector of profile.overrides) {
+        const el = document.querySelector(selector);
+        if (!el) continue;
+        const wrapper = el.closest('.range-block, .flex-container.flexFlowColumn') || el;
+        wrapper.classList.add('rp-overridden');
+        if (!wrapper.getAttribute('title')) {
+            wrapper.setAttribute('title', OVERRIDE_TOOLTIP);
+        }
+    }
+}
 
 // ---- UI rendering ----
 
@@ -306,6 +385,7 @@ function tryAutoDetect({ silent = false } = {}) {
 
 jQuery(async () => {
     loadSettings();
+    injectOverrideStyles();
 
     const settingsHtml = await renderExtensionTemplateAsync(`third-party/${EXTENSION_FOLDER}`, 'settings');
     $('#extensions_settings').append(settingsHtml);
@@ -327,6 +407,7 @@ jQuery(async () => {
     $('#rp_enabled').on('change', function () {
         settings.enabled = !!$(this).prop('checked');
         saveSettingsDebounced();
+        refreshOverrides();
     });
     $('#rp_autodetect').on('change', function () {
         settings.autodetect = !!$(this).prop('checked');
@@ -337,17 +418,22 @@ jQuery(async () => {
         settings.profileId = String($(this).val());
         saveSettingsDebounced();
         renderControls();
+        refreshOverrides();
     });
 
     // Initial render
     renderControls();
+    refreshOverrides();
 
     // Seed auto-detect silently on first boot so the right profile is
     // preselected without flashing a toast at every page load
     tryAutoDetect({ silent: true });
 
     // Listen for provider / model changes
-    eventSource.on(event_types.CHATCOMPLETION_SOURCE_CHANGED, () => tryAutoDetect());
+    eventSource.on(event_types.CHATCOMPLETION_SOURCE_CHANGED, () => {
+        tryAutoDetect();
+        refreshOverrides();
+    });
     eventSource.on(event_types.CHATCOMPLETION_MODEL_CHANGED, () => tryAutoDetect());
 
     console.log(`[${MODULE_NAME}] Loaded. Enabled: ${settings.enabled}, Profile: ${settings.profileId}, Auto-detect: ${settings.autodetect}`);

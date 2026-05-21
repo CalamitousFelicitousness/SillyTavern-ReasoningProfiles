@@ -123,6 +123,7 @@ export const profiles = Object.freeze([
                 default: 'auto',
             },
         ],
+        overrides: ['#openai_reasoning_effort'],
         apply(generateData, values) {
             const effort = v(values, this.controls[0]);
             if (effort === 'auto') {
@@ -142,6 +143,7 @@ export const profiles = Object.freeze([
         id: 'anthropic-thinking-budget',
         displayName: 'Anthropic thinking (adaptive / enabled / disabled)',
         description: 'Claude extended thinking. Use "adaptive" + effort for Opus 4.6+, Sonnet 4.6, Opus 4.7. Use "enabled" + budget_tokens for Claude 3.7, Opus 4, Sonnet 4, Haiku 4.5. "disabled" turns it off.',
+        overrides: ['#openai_reasoning_effort', '#openai_show_thoughts'],
         controls: [
             {
                 key: 'mode',
@@ -159,11 +161,10 @@ export const profiles = Object.freeze([
                 default: 'medium',
             },
             {
-                key: 'display',
-                type: 'select',
-                label: 'Reasoning display (adaptive mode)',
-                options: ['default', 'summarized'],
-                default: 'default',
+                key: 'showSummary',
+                type: 'toggle',
+                label: 'Show reasoning summary (adaptive mode)',
+                default: true,
             },
             {
                 key: 'interleaved',
@@ -184,6 +185,16 @@ export const profiles = Object.freeze([
             if (out.thinking === true) out.mode = out.mode ?? 'enabled';
             else if (out.thinking === false) out.mode = out.mode ?? 'disabled';
             delete out.thinking;
+            // Migrate the old `display` select to the boolean `showSummary` toggle.
+            // Anthropic only exposes "summarized" or "no thinking returned" - the
+            // verbatim chain of thought is never returned (anti-distillation), so
+            // a two-state toggle is the honest UX.
+            if (typeof out.display === 'string') {
+                if (out.showSummary === undefined) {
+                    out.showSummary = out.display === 'summarized';
+                }
+                delete out.display;
+            }
             return out;
         },
         apply(generateData, values) {
@@ -191,14 +202,14 @@ export const profiles = Object.freeze([
             const mode = v(normalized, this.controls[0]);
             const budget = v(normalized, this.controls[1]);
             const effort = v(normalized, this.controls[2]);
-            const display = v(normalized, this.controls[3]);
+            const showSummary = v(normalized, this.controls[3]);
             const interleaved = v(normalized, this.controls[4]);
             const stripSampling = v(normalized, this.controls[5]);
 
             if (mode === 'adaptive') {
                 generateData.thinking = { type: 'adaptive' };
-                if (display && display !== 'default') {
-                    generateData.thinking.display = display;
+                if (showSummary) {
+                    generateData.thinking.display = 'summarized';
                 }
                 generateData.output_config = { ...(generateData.output_config || {}), effort };
                 if (stripSampling) {
@@ -209,6 +220,9 @@ export const profiles = Object.freeze([
             } else {
                 generateData.thinking = { type: 'disabled' };
             }
+
+            // Reasoning visibility follows the mode - no need for a second toggle.
+            generateData.$$_show_thoughts = mode !== 'disabled';
 
             if (interleaved) {
                 generateData.$$_headers = {
@@ -226,6 +240,7 @@ export const profiles = Object.freeze([
         id: 'byteplus-seed',
         displayName: 'BytePlus Seed (thinking + reasoning.effort)',
         description: 'BytePlus ModelArk Seed 2.0 paired fields. thinking=disabled forces effort=minimal. Note: on Seed-2.0-Pro, reasoning_content is a summary - reasoning_tokens reflect the summary length, not the underlying depth set by effort.',
+        overrides: ['#openai_reasoning_effort'],
         controls: [
             {
                 key: 'thinking',
@@ -273,9 +288,11 @@ export const profiles = Object.freeze([
         controls: [
             { key: 'thinking', type: 'toggle', label: 'Enable thinking', default: true },
         ],
+        overrides: ['#openai_show_thoughts'],
         apply(generateData, values) {
             const thinking = v(values, this.controls[0]);
             generateData.thinking = { type: thinking ? 'enabled' : 'disabled' };
+            generateData.$$_show_thoughts = Boolean(thinking);
         },
         detect(oai) {
             if (oai?.chat_completion_source === 'zai') return true;
@@ -294,12 +311,14 @@ export const profiles = Object.freeze([
         controls: [
             { key: 'thinking', type: 'toggle', label: 'Enable thinking', default: true },
         ],
+        overrides: ['#openai_show_thoughts'],
         apply(generateData, values) {
             const thinking = v(values, this.controls[0]);
             generateData.chat_template_kwargs = {
                 ...(generateData.chat_template_kwargs || {}),
                 enable_thinking: !!thinking,
             };
+            generateData.$$_show_thoughts = Boolean(thinking);
         },
         detect(oai) {
             const candidates = [

@@ -44,7 +44,7 @@ The extension must be cloned into a folder named exactly `SillyTavern-ReasoningP
 ## Shipped profiles
 
 - **OpenAI reasoning_effort** - auto / low / medium / high. Set to `auto` to leave whatever the built-in dropdown produced untouched.
-- **Anthropic thinking (adaptive / enabled / disabled)** - mode selector covers both Claude shapes. `enabled` mode sets `thinking: { type: "enabled", budget_tokens: N }` (for 3.7 / Opus 4 / Sonnet 4 / Haiku 4.5). `adaptive` mode sets `thinking: { type: "adaptive" }` and `output_config.effort` to `low` / `medium` / `high` / `xhigh` / `max` (for Opus 4.6+ / Sonnet 4.6 / Opus 4.7, which reject `type=enabled`). `disabled` sends `thinking: { type: "disabled" }`. Additional controls (adaptive mode only): `Reasoning display` toggles between full thinking blocks (`default`) and a condensed `summarized` form via `thinking.display`. `Interleaved thinking with tools` injects the `anthropic-beta: interleaved-thinking-2025-05-14` header so thinking can interleave with `tool_use` blocks. `Strip temperature / top_p / top_k` adds those keys to `custom_exclude_body` because Opus 4.7 rejects sampling parameters.
+- **Anthropic thinking (adaptive / enabled / disabled)** - mode selector covers both Claude shapes. `enabled` mode sets `thinking: { type: "enabled", budget_tokens: N }` (for 3.7 / Opus 4 / Sonnet 4 / Haiku 4.5). `adaptive` mode sets `thinking: { type: "adaptive" }` and `output_config.effort` to `low` / `medium` / `high` / `xhigh` / `max` (for Opus 4.6+ / Sonnet 4.6 / Opus 4.7, which reject `type=enabled`). `disabled` sends `thinking: { type: "disabled" }`. Additional controls (adaptive mode only): `Show reasoning summary` toggles `thinking.display = "summarized"` on or off - on returns a condensed summary of the thinking, off returns nothing (Anthropic deliberately does not expose verbatim chain-of-thought as anti-distillation policy). `Interleaved thinking with tools` injects the `anthropic-beta: interleaved-thinking-2025-05-14` header so thinking can interleave with `tool_use` blocks. `Strip temperature / top_p / top_k` adds those keys to `custom_exclude_body` because Opus 4.7 rejects sampling parameters.
 - **BytePlus Seed** - paired `thinking` + `reasoning.effort`. Toggling thinking off auto-clamps effort to `minimal` because the BytePlus API rejects other combinations.
 - **Z.AI GLM** - simple `thinking` on/off toggle.
 - **Qwen3 chat_template_kwargs** - routes `enable_thinking` via `chat_template_kwargs` for Qwen3 models through OpenAI-compatible routers.
@@ -66,13 +66,23 @@ Auto-detect only changes the preselected profile. Your per-profile control value
 
 ## How injection works
 
-The extension hooks SillyTavern's `CHAT_COMPLETION_SETTINGS_READY` event, runs the selected profile's `apply()` function on a fresh patch object, and then routes the patch into one of three places on the request:
+The extension hooks SillyTavern's `CHAT_COMPLETION_SETTINGS_READY` event, runs the selected profile's `apply()` function on a fresh patch object, and then routes the patch into one of four places:
 
 - Regular keys go into `custom_include_body` (merged with anything already there - profile keys win on conflict).
 - A reserved `$$_headers` object (if present) is merged into `custom_include_headers`. Use this for HTTP headers like `anthropic-beta`.
 - A reserved `$$_exclude` array (if present) is unioned into `custom_exclude_body`. Use this to drop request-body keys the upstream rejects (for example `top_k` on Opus 4.7).
+- A reserved `$$_show_thoughts` boolean (if present) temporarily overrides `oai_settings.show_thoughts` for the duration of one generation, then restores it on `GENERATION_ENDED` / `GENERATION_STOPPED`. Use this when the profile already owns the thinking on/off decision (e.g. Anthropic mode = adaptive/enabled/disabled) so reasoning-panel visibility follows the profile automatically.
 
 The Custom provider's request whitelist on the backend drops `reasoning_effort` entirely, so there's no stray field to clean up. The extension's hook fires after all of SillyTavern's provider-specific request assembly, so profile fields always have the last word.
+
+## UI dimming for overridden controls
+
+When a profile owns one of SillyTavern's built-in Chat Completion controls, the extension dims that control in the settings panel and adds a tooltip explaining why. This makes it obvious that changing the dimmed control has no effect while the profile is active. Each profile declares which controls it owns via an `overrides` array of CSS selectors. Currently used selectors:
+
+- `#openai_reasoning_effort` - the Reasoning Effort dropdown
+- `#openai_show_thoughts` - the Request Model Reasoning checkbox
+
+Dimming is removed automatically when the extension is disabled, when a different profile is selected, or when the chat completion source is not `custom`.
 
 ## Adding a profile
 
@@ -98,7 +108,7 @@ Profiles live in `profiles.js` as plain objects in a frozen array. Adding a new 
 
 Control types: `toggle` (checkbox), `select` (dropdown), `number` (numeric input), `text` (textarea). Each profile can optionally declare a `normalize(values)` function to clamp invalid combinations before they are applied.
 
-Inside `apply()`, regular keys you set on `generate_data` flow to the request body. Two reserved sentinel keys route elsewhere: `generate_data.$$_headers = { 'X-Foo': 'bar' }` writes to `custom_include_headers`, and `generate_data.$$_exclude = ['top_k', 'top_p']` writes to `custom_exclude_body`.
+Inside `apply()`, regular keys you set on `generate_data` flow to the request body. Three reserved sentinel keys route elsewhere: `generate_data.$$_headers = { 'X-Foo': 'bar' }` writes to `custom_include_headers`, `generate_data.$$_exclude = ['top_k', 'top_p']` writes to `custom_exclude_body`, and `generate_data.$$_show_thoughts = true` temporarily overrides `oai_settings.show_thoughts` for one generation. Profiles can also declare `overrides: ['#some_selector']` to visually dim SillyTavern's built-in controls that they take over.
 
 Pull requests adding profiles are welcome.
 
