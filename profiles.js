@@ -142,7 +142,7 @@ export const profiles = Object.freeze([
     {
         id: 'anthropic-thinking-budget',
         displayName: 'Anthropic thinking (adaptive / enabled / disabled)',
-        description: 'Claude extended thinking. Use "adaptive" + effort for Opus 4.6+, Sonnet 4.6, Opus 4.7. Use "enabled" + budget_tokens for Claude 3.7, Opus 4, Sonnet 4, Haiku 4.5. "disabled" turns it off.',
+        description: 'Claude extended thinking. Use "adaptive" + effort for Opus 4.6 and newer, Sonnet 4.6/5 and Fable 5. Use "enabled" + budget_tokens for Claude 3.7, Opus 4, Sonnet 4, Haiku 4.5. "disabled" turns it off, except on Fable 5.',
         overrides: ['#openai_reasoning_effort', '#openai_show_thoughts'],
         controls: [
             {
@@ -175,7 +175,7 @@ export const profiles = Object.freeze([
             {
                 key: 'stripSampling',
                 type: 'toggle',
-                label: 'Strip temperature / top_p / top_k (Opus 4.7 / adaptive)',
+                label: 'Strip temperature / top_p / top_k (Opus 4.7+ / Claude 5, adaptive)',
                 default: false,
             },
         ],
@@ -197,7 +197,7 @@ export const profiles = Object.freeze([
             }
             return out;
         },
-        apply(generateData, values) {
+        apply(generateData, values, context = {}) {
             const normalized = this.normalize(values);
             const mode = v(normalized, this.controls[0]);
             const budget = v(normalized, this.controls[1]);
@@ -206,23 +206,48 @@ export const profiles = Object.freeze([
             const interleaved = v(normalized, this.controls[4]);
             const stripSampling = v(normalized, this.controls[5]);
 
-            if (mode === 'adaptive') {
+            // Model-dependent guards. Unanchored so proxied ids like
+            // 'anthropic/claude-opus-5' match too.
+            const model = String(context.model || '');
+            const isFable = /claude-fable/.test(model);
+            const isClaude5 = isFable || /claude-(opus-5|sonnet-5)/.test(model);
+
+            let effectiveMode = mode;
+            if (isClaude5 && effectiveMode === 'enabled') {
+                // budget_tokens was removed on the 5-series; adaptive + effort replaces it.
+                effectiveMode = 'adaptive';
+            } else if (isFable && effectiveMode === 'disabled') {
+                // Fable thinking is always on - an explicit disabled is rejected.
+                effectiveMode = 'adaptive';
+            }
+
+            // xhigh landed with Opus 4.7 and is not accepted by the 4.6 generation.
+            const effectiveEffort = effort === 'xhigh' && /claude-(opus-4-6|sonnet-4-6)/.test(model)
+                ? 'high'
+                : effort;
+
+            if (effectiveMode === 'adaptive') {
                 generateData.thinking = { type: 'adaptive' };
                 if (showSummary) {
                     generateData.thinking.display = 'summarized';
                 }
-                generateData.output_config = { ...(generateData.output_config || {}), effort };
+                generateData.output_config = { ...(generateData.output_config || {}), effort: effectiveEffort };
                 if (stripSampling) {
                     generateData.$$_exclude = ['temperature', 'top_p', 'top_k'];
                 }
-            } else if (mode === 'enabled') {
+            } else if (effectiveMode === 'enabled') {
                 generateData.thinking = { type: 'enabled', budget_tokens: Number(budget) || 0 };
             } else {
                 generateData.thinking = { type: 'disabled' };
+                if (isClaude5) {
+                    // Opus 5 rejects disabled thinking above 'high' effort - drop the
+                    // effort ST derived from verbosity and let the API default apply.
+                    generateData.$$_exclude = [...(generateData.$$_exclude || []), 'output_config'];
+                }
             }
 
             // Reasoning visibility follows the mode - no need for a second toggle.
-            generateData.$$_show_thoughts = mode !== 'disabled';
+            generateData.$$_show_thoughts = effectiveMode !== 'disabled';
 
             if (interleaved) {
                 generateData.$$_headers = {

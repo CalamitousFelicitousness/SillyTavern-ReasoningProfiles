@@ -62,10 +62,11 @@ function currentProfile() {
 //     preserved (profile keys win on conflict since they're the more
 //     specific config).
 //
-// Scope note: v1 only supports the Custom provider source. Other
-// providers (Claude, ZAI, Moonshot, NanoGPT, etc.) have their own
-// baked-in reasoning handling and don't forward arbitrary body fields
-// - they'd need per-provider backend changes to accept injection.
+// Scope note: injection only works on sources whose backend handler merges
+// custom_include_body into the upstream request - the Custom provider, and
+// Claude on builds carrying the sendClaudeRequest merge. Other providers drop
+// arbitrary body fields and need the same backend change before being added.
+const INJECTABLE_SOURCES = ['custom', 'claude'];
 
 // Sentinel keys a profile's apply() can write to in addition to body fields.
 // They are stripped from the body patch before serialization and routed to:
@@ -109,8 +110,8 @@ eventSource.on(event_types.CHAT_COMPLETION_SETTINGS_READY, (generate_data) => {
         if (!profile) return;
 
         const source = generate_data.chat_completion_source;
-        if (source !== 'custom') {
-            console.debug(`[${MODULE_NAME}] skipping injection: source is '${source}', only 'custom' is supported in v1`);
+        if (!INJECTABLE_SOURCES.includes(source)) {
+            console.debug(`[${MODULE_NAME}] skipping injection: source is '${source}', supported sources are ${INJECTABLE_SOURCES.join(', ')}`);
             return;
         }
 
