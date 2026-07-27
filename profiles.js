@@ -143,7 +143,27 @@ export const profiles = Object.freeze([
         id: 'anthropic-thinking-budget',
         displayName: 'Anthropic thinking (adaptive / enabled / disabled)',
         description: 'Claude extended thinking. Use "adaptive" + effort for Opus 4.6 and newer, Sonnet 4.6/5 and Fable 5. Use "enabled" + budget_tokens for Claude 3.7, Opus 4, Sonnet 4, Haiku 4.5. "disabled" turns it off, except on Fable 5.',
-        overrides: ['#openai_reasoning_effort', '#openai_show_thoughts'],
+        overrides(values = {}, context = {}) {
+            const normalized = this.normalize(values);
+            const mode = v(normalized, this.controls[0]);
+            const stripSampling = v(normalized, this.controls[5]);
+            const isClaude5 = /claude-(fable|opus-5|sonnet-5)/.test(String(context.model || ''));
+
+            // Always ours: we write thinking directly and force show_thoughts.
+            const selectors = ['#openai_reasoning_effort', '#openai_show_thoughts'];
+
+            // ST only applies Verbosity when nothing else set output_config.effort.
+            // Adaptive always sets it, and disabled drops the key on Claude 5.
+            if (mode === 'adaptive' || (mode === 'disabled' && isClaude5)) {
+                selectors.push('#openai_verbosity');
+            }
+
+            if (mode === 'adaptive' && stripSampling) {
+                selectors.push('#temp_openai', '#top_p_openai', '#top_k_openai');
+            }
+
+            return selectors;
+        },
         controls: [
             {
                 key: 'mode',

@@ -1,6 +1,6 @@
 import { eventSource, event_types, saveSettingsDebounced } from '../../../../script.js';
 import { extension_settings, renderExtensionTemplateAsync } from '../../../extensions.js';
-import { oai_settings } from '../../../openai.js';
+import { oai_settings, getChatCompletionModel } from '../../../openai.js';
 import { profiles, parseSimpleYaml } from './profiles.js';
 
 const MODULE_NAME = 'reasoning_profiles';
@@ -41,6 +41,16 @@ function loadSettings() {
 function currentProfile() {
     const settings = extension_settings[MODULE_NAME];
     return profiles.find((p) => p.id === settings.profileId) ?? profiles[0];
+}
+
+// Profiles guard on the model id (Claude 5 rejects modes older models accept),
+// so preview and dimming need the same value the request will carry.
+function currentModel() {
+    try {
+        return String(getChatCompletionModel() || '');
+    } catch {
+        return '';
+    }
 }
 
 // ---- Hook ----
@@ -181,10 +191,15 @@ eventSource.on(event_types.GENERATION_STOPPED, restoreShowThoughts);
 //
 // When a profile owns a particular Chat Completion control, dim it visually
 // so the user knows they're configuring the value in the profile, not in
-// the main settings panel. Each profile declares an `overrides` array of CSS
-// selectors. We add an `rp-overridden` class to the closest sensible wrapper
-// and a tooltip explaining why. Removed when the extension is off, the
-// source isn't `custom`, or a different profile is active.
+// the main settings panel. A profile declares `overrides` as either an array
+// of CSS selectors or a function (values, context) => selectors, for controls
+// that are only inert under some settings. We add an `rp-overridden` class to
+// the closest sensible wrapper and a tooltip explaining why. Removed when the
+// extension is off, the source can't be injected, or another profile is active.
+//
+// Only dim what the profile itself overrides. Some fields are dropped by
+// SillyTavern regardless (it strips sampling params on Opus 4.7+ and Claude 5);
+// claiming those here would attribute core behavior to the profile.
 
 function injectOverrideStyles() {
     if (document.getElementById('rp-override-styles')) return;
@@ -210,11 +225,17 @@ function refreshOverrides() {
 
     const settings = extension_settings[MODULE_NAME];
     if (!settings?.enabled) return;
-    if (oai_settings?.chat_completion_source !== 'custom') return;
+    if (!INJECTABLE_SOURCES.includes(oai_settings?.chat_completion_source)) return;
     const profile = profiles.find((p) => p.id === settings.profileId);
-    if (!profile?.overrides?.length) return;
+    if (!profile?.overrides) return;
 
-    for (const selector of profile.overrides) {
+    const context = { source: oai_settings?.chat_completion_source, model: currentModel() };
+    const selectors = typeof profile.overrides === 'function'
+        ? profile.overrides(settings.values[profile.id] ?? {}, context)
+        : profile.overrides;
+    if (!selectors?.length) return;
+
+    for (const selector of selectors) {
         const el = document.querySelector(selector);
         if (!el) continue;
         const wrapper = el.closest('.range-block, .flex-container.flexFlowColumn') || el;
@@ -339,11 +360,14 @@ function updatePreview() {
     const values = typeof profile.normalize === 'function' ? profile.normalize(stored) : stored;
     const dummy = {};
     try {
-        profile.apply(dummy, values, { source: oai_settings?.chat_completion_source, model: '' });
+        profile.apply(dummy, values, { source: oai_settings?.chat_completion_source, model: currentModel() });
         $('#rp_preview_body').text(JSON.stringify(dummy, null, 2));
     } catch (error) {
         $('#rp_preview_body').text(`// apply error: ${error?.message ?? error}`);
     }
+
+    // Which controls are inert can depend on the profile's own values.
+    refreshOverrides();
 }
 
 function escapeHtml(s) {
@@ -435,7 +459,10 @@ jQuery(async () => {
         tryAutoDetect();
         refreshOverrides();
     });
-    eventSource.on(event_types.CHATCOMPLETION_MODEL_CHANGED, () => tryAutoDetect());
+    eventSource.on(event_types.CHATCOMPLETION_MODEL_CHANGED, () => {
+        tryAutoDetect();
+        refreshOverrides();
+    });
 
     console.log(`[${MODULE_NAME}] Loaded. Enabled: ${settings.enabled}, Profile: ${settings.profileId}, Auto-detect: ${settings.autodetect}`);
 });
