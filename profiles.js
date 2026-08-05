@@ -380,6 +380,74 @@ export const profiles = Object.freeze([
     },
 
     {
+        id: 'moonshot-kimi-k3',
+        displayName: 'Moonshot Kimi K3 (thinking + reasoning_effort)',
+        description: 'Kimi K3 pins sampling server-side and 400s on any other value. Pinning writes the accepted pair (temp 1 with thinking on, 0.6 with it off). Effort accepts low/high/max only; other values fall back to max.',
+        overrides(values = {}) {
+            const selectors = ['#openai_reasoning_effort', '#openai_show_thoughts'];
+            if (v(values, this.controls[2])) {
+                selectors.push('#temp_openai', '#top_p_openai', '#pres_pen_openai', '#freq_pen_openai');
+            }
+            return selectors;
+        },
+        controls: [
+            { key: 'thinking', type: 'toggle', label: 'Enable thinking', default: true },
+            {
+                key: 'effort',
+                type: 'select',
+                label: 'Reasoning effort ("auto" leaves ST\'s own setting alone)',
+                options: ['auto', 'low', 'high', 'max'],
+                default: 'auto',
+            },
+            {
+                key: 'pinSampling',
+                type: 'toggle',
+                label: 'Pin fixed sampling params (temp 1 or 0.6 / top_p 0.95 / penalties 0)',
+                default: true,
+            },
+        ],
+        apply(generateData, values) {
+            const thinking = v(values, this.controls[0]);
+            const effort = v(values, this.controls[1]);
+            const pinSampling = v(values, this.controls[2]);
+
+            // The API accepts disabled thinking, despite the docs saying otherwise.
+            generateData.thinking = { type: thinking ? 'enabled' : 'disabled' };
+            generateData.$$_show_thoughts = Boolean(thinking);
+
+            if (!thinking) {
+                // apply() runs on an empty patch, so dropping ST's value needs this.
+                generateData.$$_exclude = ['reasoning_effort'];
+            } else if (effort !== 'auto') {
+                generateData.reasoning_effort = effort;
+            }
+
+            if (pinSampling) {
+                // Accepted temperature depends on the thinking mode.
+                generateData.temperature = thinking ? 1 : 0.6;
+                generateData.top_p = 0.95;
+                generateData.presence_penalty = 0;
+                generateData.frequency_penalty = 0;
+            }
+        },
+        detect(oai) {
+            if (oai?.chat_completion_source === 'moonshot') {
+                return /kimi-k3/i.test(String(oai?.moonshot_model || ''));
+            }
+            const candidates = [
+                oai?.custom_model,
+                oai?.openrouter_model,
+                oai?.aihubmix_model,
+                oai?.linkapi_model,
+                oai?.nanogpt_model,
+                oai?.chutes_model,
+                oai?.siliconflow_model,
+            ];
+            return candidates.some((m) => m && /kimi-k3/i.test(String(m)));
+        },
+    },
+
+    {
         id: 'raw-yaml',
         displayName: 'Raw YAML (escape hatch)',
         description: 'Paste any JSON/YAML object and it will be merged into the request body. Use for providers not yet profiled.',

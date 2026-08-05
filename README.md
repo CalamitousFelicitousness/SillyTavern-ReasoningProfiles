@@ -4,9 +4,9 @@ A SillyTavern third-party extension that injects per-provider reasoning and thin
 
 ## Scope (v1)
 
-**This extension only works with the Custom (OpenAI-compatible) chat completion source.** Other providers (Claude, Z.AI, Moonshot, NanoGPT, etc.) have their own baked-in reasoning handling in the SillyTavern backend and don't forward arbitrary body fields from the frontend. Supporting them would require per-provider backend changes.
+**This extension works with the Custom (OpenAI-compatible), Claude, and Moonshot chat completion sources.** Injection depends on the backend merging `custom_include_body` into the upstream request, which those three handlers do. Other providers (Z.AI, NanoGPT, etc.) have their own baked-in reasoning handling and drop arbitrary body fields from the frontend, so supporting them requires the same per-provider backend change first.
 
-If you're using Anthropic Claude or Z.AI directly through SillyTavern's dedicated provider slots, use SillyTavern's built-in reasoning controls instead. If you're routing those models through the Custom provider (e.g. via an OpenAI-compatible proxy like AIHubMix, OpenRouter, or BytePlus), this extension is for you.
+If you're using a provider outside that list directly through SillyTavern's dedicated slot, use SillyTavern's built-in reasoning controls instead. If you're routing those models through the Custom provider (e.g. via an OpenAI-compatible proxy like AIHubMix, OpenRouter, or BytePlus), this extension is for you.
 
 ## Why this exists
 
@@ -20,6 +20,7 @@ Different providers use different JSON shapes to control reasoning depth:
 | BytePlus Seed 2.0 | `thinking: { type: "enabled" }` paired with `reasoning: { effort: "minimal" \| "low" \| "medium" \| "high" }` |
 | Z.AI GLM-4.5 / 4.6 | `thinking: { type: "enabled" \| "disabled" }` |
 | Qwen3 (various routers) | `chat_template_kwargs: { enable_thinking: true \| false }` |
+| Moonshot Kimi K3 | `thinking: { type: "enabled" \| "disabled" }` paired with `reasoning_effort: "low" \| "high" \| "max"`, plus server-pinned sampling parameters |
 
 SillyTavern's built-in dropdown only sends the OpenAI-style `reasoning_effort` field. When using providers that expect one of the other shapes via the Custom provider slot, users typically have to hand-edit YAML under "Include Body Parameters" for every change. This extension centralizes the control surface and injects the correct shape right before the request is sent.
 
@@ -48,6 +49,7 @@ The extension must be cloned into a folder named exactly `SillyTavern-ReasoningP
 - **BytePlus Seed** - paired `thinking` + `reasoning.effort`. Toggling thinking off auto-clamps effort to `minimal` because the BytePlus API rejects other combinations.
 - **Z.AI GLM** - simple `thinking` on/off toggle.
 - **Qwen3 chat_template_kwargs** - routes `enable_thinking` via `chat_template_kwargs` for Qwen3 models through OpenAI-compatible routers.
+- **Moonshot Kimi K3** - `thinking` on/off paired with `reasoning_effort` (`low` / `high` / `max` only; other values fall back to `max`, so `auto` leaves SillyTavern's dropdown untouched). K3 pins its sampling parameters server-side and 400s on any other value, so `Pin fixed sampling params` writes the accepted pair: `temperature` 1 with thinking on, 0.6 with it off, plus `top_p` 0.95 and both penalties 0. Pinning rather than `$$_exclude`, so it works on sources that ignore `custom_exclude_body`.
 - **Raw YAML (escape hatch)** - paste any YAML or JSON object and it will be merged into the request body. Use this for providers that are not yet profiled.
 
 ## Auto-detect rules
@@ -61,6 +63,7 @@ When "Auto-select profile" is enabled, the extension listens for chat completion
 | BytePlus Seed | Source is Custom and the custom URL contains `byteplus.com` or `bytepluses.com` |
 | Z.AI GLM | Source is Z.AI, or the Custom URL contains `z.ai` or `bigmodel.cn` |
 | Qwen3 chat_template_kwargs | Any active model ID matches `qwen3` or `qwen-3` |
+| Moonshot Kimi K3 | Source is Moonshot with a `kimi-k3` model, or any other active model ID matches `kimi-k3` |
 
 Auto-detect only changes the preselected profile. Your per-profile control values are never overwritten.
 
@@ -81,8 +84,10 @@ When a profile owns one of SillyTavern's built-in Chat Completion controls, the 
 
 - `#openai_reasoning_effort` - the Reasoning Effort dropdown
 - `#openai_show_thoughts` - the Request Model Reasoning checkbox
+- `#openai_verbosity` - the Verbosity dropdown (Anthropic, when the profile sets `output_config.effort` itself)
+- `#temp_openai`, `#top_p_openai`, `#top_k_openai`, `#pres_pen_openai`, `#freq_pen_openai` - sampling controls, when a profile strips or pins them
 
-Dimming is removed automatically when the extension is disabled, when a different profile is selected, or when the chat completion source is not `custom`.
+Dimming is removed automatically when the extension is disabled, when a different profile is selected, or when the chat completion source is not one of the injectable sources.
 
 ## Adding a profile
 
@@ -114,7 +119,9 @@ Pull requests adding profiles are welcome.
 
 ## Compatibility
 
-Requires SillyTavern with the `CHAT_COMPLETION_SETTINGS_READY` event (present in recent versions). No backend changes and no external dependencies. Uninstalling the extension leaves no residue.
+Requires SillyTavern with the `CHAT_COMPLETION_SETTINGS_READY` event (present in recent versions). No external dependencies, and uninstalling the extension leaves no residue.
+
+The Custom source works on stock SillyTavern. Claude and Moonshot additionally need a backend that merges `custom_include_body` into those providers' request assembly, which upstream does not do.
 
 ## License
 
