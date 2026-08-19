@@ -44,12 +44,15 @@ The extension must be cloned into a folder named exactly `SillyTavern-ReasoningP
 
 ## Shipped profiles
 
-- **OpenAI reasoning_effort** - auto / low / medium / high. Set to `auto` to leave whatever the built-in dropdown produced untouched.
+- **OpenAI reasoning_effort** - `none` / `minimal` / `low` / `medium` / `high` / `xhigh` / `max`. Set to `auto` to leave whatever the built-in dropdown produced untouched. GPT-5.6 rejects `minimal` and reserves `max` for the Responses API, so on that family they are rewritten to `low` and `xhigh` respectively.
 - **Anthropic thinking (adaptive / enabled / disabled)** - mode selector covers both Claude shapes. `enabled` mode sets `thinking: { type: "enabled", budget_tokens: N }` (for 3.7 / Opus 4 / Sonnet 4 / Haiku 4.5). `adaptive` mode sets `thinking: { type: "adaptive" }` and `output_config.effort` to `low` / `medium` / `high` / `xhigh` / `max` (for Opus 4.6+ / Sonnet 4.6 / Opus 4.7, which reject `type=enabled`). `disabled` sends `thinking: { type: "disabled" }`. Additional controls (adaptive mode only): `Show reasoning summary` toggles `thinking.display = "summarized"` on or off - on returns a condensed summary of the thinking, off returns nothing (Anthropic deliberately does not expose verbatim chain-of-thought as anti-distillation policy). `Interleaved thinking with tools` injects the `anthropic-beta: interleaved-thinking-2025-05-14` header so thinking can interleave with `tool_use` blocks. `Strip temperature / top_p / top_k` adds those keys to `custom_exclude_body` because Opus 4.7 rejects sampling parameters.
 - **BytePlus Seed** - paired `thinking` + `reasoning.effort`. Toggling thinking off auto-clamps effort to `minimal` because the BytePlus API rejects other combinations.
-- **Z.AI GLM** - simple `thinking` on/off toggle.
+- **Z.AI GLM** - `thinking` on/off paired with `reasoning_effort` (`low` / `high` / `max`). GLM-5.3 and newer always reason and reject `thinking.type: "disabled"`, so on those models the toggle only hides the thoughts: the request still goes out as `enabled`, with the lightest effort, which is Z.AI's own documented migration path.
 - **Qwen3 chat_template_kwargs** - routes `enable_thinking` via `chat_template_kwargs` for Qwen3 models through OpenAI-compatible routers.
 - **Moonshot Kimi K3** - `thinking` on/off paired with `reasoning_effort` (`low` / `high` / `max` only; other values fall back to `max`, so `auto` leaves SillyTavern's dropdown untouched). K3 pins its sampling parameters server-side and 400s on any other value, so `Pin fixed sampling params` writes the accepted pair: `temperature` 1 with thinking on, 0.6 with it off, plus `top_p` 0.95 and both penalties 0. Pinning rather than `$$_exclude`, so it works on sources that ignore `custom_exclude_body`.
+- **Moonshot Kimi K2.x** - `thinking` on/off plus `Preserved thinking`, which sets `thinking.keep = "all"` so reasoning from earlier turns stays in context. `reasoning_effort` is K3-only and is rejected here, so the profile always drops it via `$$_exclude`. Preservation needs K2.6 or newer; `kimi-k2.7-code` forces both thinking and preservation on and rejects `type: "disabled"`.
+- **xAI Grok** - `reasoning_effort` of `low` / `medium` / `high` / `xhigh`. Reasoning cannot be disabled on any Grok model, so there is no toggle. `xhigh` needs `grok-4.6` or newer and is rewritten to `high` elsewhere, since older models would silently downgrade it anyway. `Strip penalties and stop strings` drops `presence_penalty`, `frequency_penalty` and `stop`, which xAI rejects on reasoning models. SillyTavern's own backend clamps `reasoning_effort` to `low` or `high`, so this profile is the only way to reach `medium` and `xhigh`.
+- **DeepSeek** - `thinking` on/off paired with `reasoning_effort` (`low` / `high` / `max`, defaulting to `high` upstream). `medium` and `xhigh` are folded into `high` by DeepSeek, so they are not offered.
 - **Raw YAML (escape hatch)** - paste any YAML or JSON object and it will be merged into the request body. Use this for providers that are not yet profiled.
 
 ## Auto-detect rules
@@ -58,14 +61,19 @@ When "Auto-select profile" is enabled, the extension listens for chat completion
 
 | Profile | Triggers when |
 | --- | --- |
-| OpenAI reasoning_effort | Source is OpenAI, or the model name matches `o1`, `o3`, `o5` |
+| OpenAI reasoning_effort | Source is OpenAI or Azure OpenAI, or the Custom model matches `o1`, `o3`, `o5`, `gpt-5` |
 | Anthropic thinking (adaptive / enabled / disabled) | Source is Claude |
 | BytePlus Seed | Source is Custom and the custom URL contains `byteplus.com` or `bytepluses.com` |
 | Z.AI GLM | Source is Z.AI, or the Custom URL contains `z.ai` or `bigmodel.cn` |
 | Qwen3 chat_template_kwargs | Any active model ID matches `qwen3` or `qwen-3` |
 | Moonshot Kimi K3 | Source is Moonshot with a `kimi-k3` model, or any other active model ID matches `kimi-k3` |
+| Moonshot Kimi K2.x | Source is Moonshot with a `kimi-k2` model, or any other active model ID matches `kimi-k2` |
+| xAI Grok | Source is xAI, or any other active model ID matches `grok` |
+| DeepSeek | Source is DeepSeek, or any other active model ID matches `deepseek` |
 
 Auto-detect only changes the preselected profile. Your per-profile control values are never overwritten.
+
+Matching is first-hit in registry order, so a profile's `detect()` must only look at model fields that belong to the active source. SillyTavern keeps every provider's model field populated at once, so testing an unrelated one shadows every profile below it.
 
 ## How injection works
 
@@ -121,7 +129,7 @@ Pull requests adding profiles are welcome.
 
 Requires SillyTavern with the `CHAT_COMPLETION_SETTINGS_READY` event (present in recent versions). No external dependencies, and uninstalling the extension leaves no residue.
 
-The Custom source works on stock SillyTavern. Claude and Moonshot additionally need a backend that merges `custom_include_body` into those providers' request assembly, which upstream does not do.
+The Custom source works on stock SillyTavern. Claude, Moonshot, Z.AI, xAI and DeepSeek additionally need a backend that merges `custom_include_body` into those providers' request assembly, which upstream does not do.
 
 ## License
 

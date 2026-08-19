@@ -73,11 +73,11 @@ function currentModel() {
 //     specific config).
 //
 // Scope note: injection only works on sources whose backend handler merges
-// custom_include_body into the upstream request - the Custom provider, Claude
-// on builds carrying the sendClaudeRequest merge, and Moonshot on builds
-// carrying the same merge in its /generate branch. Other providers drop
-// arbitrary body fields and need the same backend change before being added.
-const INJECTABLE_SOURCES = ['custom', 'claude', 'moonshot'];
+// custom_include_body into the upstream request. Upstream ships that for the
+// Custom provider only; Claude, Moonshot, Z.AI, xAI and DeepSeek need the
+// matching merge in src/endpoints/backends/chat-completions.js. Other providers
+// drop arbitrary body fields and need the same backend change before being added.
+const INJECTABLE_SOURCES = ['custom', 'claude', 'moonshot', 'zai', 'xai', 'deepseek'];
 
 // Sentinel keys a profile's apply() can write to in addition to body fields.
 // They are stripped from the body patch before serialization and routed to:

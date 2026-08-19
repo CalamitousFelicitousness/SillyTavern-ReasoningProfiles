@@ -109,33 +109,61 @@ export function parseSimpleYaml(input) {
     return result;
 }
 
+/**
+ * Reconcile a thinking toggle with models that cannot turn thinking off.
+ * GLM-5.3 and newer reject thinking.type 'disabled' outright, so "off" has to
+ * mean something else. Z.AI's own migration note is to send enabled + the
+ * lightest effort, which is what this returns while keeping thoughts hidden.
+ * @param {boolean} wantsThinking User's toggle state
+ * @param {string} effort 'auto' | 'low' | 'high' | 'max'
+ * @param {boolean} alwaysThinks Model rejects disabled thinking
+ * @returns {{ thinking: boolean, effort: string, showThoughts: boolean }}
+ */
+function resolveForcedThinking(wantsThinking, effort, alwaysThinks) {
+    if (!alwaysThinks || wantsThinking) {
+        return { thinking: wantsThinking, effort, showThoughts: wantsThinking };
+    }
+    return { thinking: true, effort: effort === 'auto' ? 'low' : effort, showThoughts: false };
+}
+
 export const profiles = Object.freeze([
     {
         id: 'openai-effort',
         displayName: 'OpenAI reasoning_effort',
-        description: 'Standard OpenAI format for o1/o3/o5 and any provider that accepts top-level reasoning_effort.',
+        description: 'Top-level reasoning_effort for o-series and GPT-5.x. GPT-5.6 rejects "minimal" and reserves "max" for the Responses API, so both are remapped on that family.',
         controls: [
             {
                 key: 'effort',
                 type: 'select',
                 label: 'Effort',
-                options: ['auto', 'low', 'medium', 'high'],
+                options: ['auto', 'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'],
                 default: 'auto',
             },
         ],
         overrides: ['#openai_reasoning_effort'],
-        apply(generateData, values) {
+        apply(generateData, values, context = {}) {
             const effort = v(values, this.controls[0]);
             if (effort === 'auto') {
                 // Leave whatever ST already set (or didn't set)
                 return;
             }
-            generateData.reasoning_effort = effort;
+
+            let effective = effort;
+            if (/gpt-5\.6/.test(String(context.model || ''))) {
+                // 400s on 'minimal'; 'max' exists only on the Responses API here.
+                if (effective === 'minimal') effective = 'low';
+                if (effective === 'max') effective = 'xhigh';
+            }
+            generateData.reasoning_effort = effective;
         },
         detect(oai) {
-            if (oai?.chat_completion_source === 'openai') return true;
-            const model = String(oai?.openai_model || '');
-            return /^(o1|o3|o5)/i.test(model);
+            const source = oai?.chat_completion_source;
+            if (source === 'openai' || source === 'azure_openai') return true;
+            // openai_model belongs to the OpenAI panel and keeps its last value on
+            // other sources. Auto-detect is first-match-wins and this profile is
+            // first, so testing it unscoped would shadow every provider below.
+            if (source !== 'custom') return false;
+            return /(^|\/)(o1|o3|o5|gpt-5)/i.test(String(oai?.custom_model || ''));
         },
     },
 
@@ -328,16 +356,38 @@ export const profiles = Object.freeze([
 
     {
         id: 'zai-glm',
-        displayName: 'Z.AI GLM (thinking toggle)',
-        description: 'Z.AI GLM-4.5 / 4.6 style thinking on/off.',
+        displayName: 'Z.AI GLM (thinking + reasoning_effort)',
+        description: 'GLM-4.5 / 4.6 take a thinking on/off toggle. GLM-5.3 and newer always reason and reject thinking.type "disabled", so there the toggle only controls whether thoughts are shown.',
+        overrides(values = {}) {
+            const selectors = ['#openai_show_thoughts'];
+            if (v(values, this.controls[1]) !== 'auto') {
+                selectors.push('#openai_reasoning_effort');
+            }
+            return selectors;
+        },
         controls: [
             { key: 'thinking', type: 'toggle', label: 'Enable thinking', default: true },
+            {
+                key: 'effort',
+                type: 'select',
+                label: 'Reasoning effort (GLM-5.3+; "auto" leaves the model default)',
+                options: ['auto', 'low', 'high', 'max'],
+                default: 'auto',
+            },
         ],
-        overrides: ['#openai_show_thoughts'],
-        apply(generateData, values) {
+        apply(generateData, values, context = {}) {
             const thinking = v(values, this.controls[0]);
-            generateData.thinking = { type: thinking ? 'enabled' : 'disabled' };
-            generateData.$$_show_thoughts = Boolean(thinking);
+            const effort = v(values, this.controls[1]);
+
+            // GLM-5.3 dropped disabled thinking: sending it fails the request.
+            const alwaysThinks = /glm-(5\.[3-9]|[6-9])/i.test(String(context.model || ''));
+            const resolved = resolveForcedThinking(thinking, effort, alwaysThinks);
+
+            generateData.thinking = { type: resolved.thinking ? 'enabled' : 'disabled' };
+            generateData.$$_show_thoughts = resolved.showThoughts;
+            if (resolved.effort !== 'auto') {
+                generateData.reasoning_effort = resolved.effort;
+            }
         },
         detect(oai) {
             if (oai?.chat_completion_source === 'zai') return true;
@@ -444,6 +494,148 @@ export const profiles = Object.freeze([
                 oai?.siliconflow_model,
             ];
             return candidates.some((m) => m && /kimi-k3/i.test(String(m)));
+        },
+    },
+
+    {
+        id: 'moonshot-kimi-k2',
+        displayName: 'Moonshot Kimi K2.x (thinking + preserved thinking)',
+        description: 'K2.5 / K2.6 / K2.7. reasoning_effort is K3-only and is rejected here, so it is dropped. Preserved thinking (thinking.keep) needs K2.6+, and K2.7-code forces both thinking and preservation on.',
+        overrides: ['#openai_reasoning_effort', '#openai_show_thoughts'],
+        controls: [
+            { key: 'thinking', type: 'toggle', label: 'Enable thinking', default: true },
+            { key: 'preserve', type: 'toggle', label: 'Preserved thinking (keep reasoning from earlier turns)', default: false },
+        ],
+        apply(generateData, values, context = {}) {
+            const model = String(context.model || '');
+            // k2.7-code rejects disabled thinking and always preserves.
+            const isCode = /kimi-k2\.7-code/i.test(model);
+            const supportsKeep = isCode || /kimi-k2\.[6-9]/i.test(model);
+
+            const thinking = isCode || v(values, this.controls[0]);
+            const preserve = isCode || (supportsKeep && v(values, this.controls[1]));
+
+            generateData.thinking = { type: thinking ? 'enabled' : 'disabled' };
+            if (preserve) {
+                generateData.thinking.keep = 'all';
+            }
+            generateData.$$_show_thoughts = Boolean(thinking);
+
+            // K2.x rejects reasoning_effort, so drop whatever ST resolved.
+            generateData.$$_exclude = ['reasoning_effort'];
+        },
+        detect(oai) {
+            if (oai?.chat_completion_source === 'moonshot') {
+                return /kimi-k2/i.test(String(oai?.moonshot_model || ''));
+            }
+            const candidates = [
+                oai?.custom_model,
+                oai?.openrouter_model,
+                oai?.aihubmix_model,
+                oai?.linkapi_model,
+                oai?.nanogpt_model,
+                oai?.chutes_model,
+                oai?.siliconflow_model,
+            ];
+            return candidates.some((m) => m && /kimi-k2/i.test(String(m)));
+        },
+    },
+
+    {
+        id: 'xai-grok',
+        displayName: 'xAI Grok (reasoning_effort)',
+        description: 'Grok reasoning cannot be disabled. xhigh needs grok-4.6 or newer and is treated as high elsewhere. Reasoning models also reject penalties and stop strings.',
+        overrides(values = {}) {
+            const selectors = ['#openai_reasoning_effort'];
+            if (v(values, this.controls[1])) {
+                selectors.push('#pres_pen_openai', '#freq_pen_openai');
+            }
+            return selectors;
+        },
+        controls: [
+            {
+                key: 'effort',
+                type: 'select',
+                label: 'Reasoning effort ("auto" leaves ST\'s own setting alone)',
+                options: ['auto', 'low', 'medium', 'high', 'xhigh'],
+                default: 'auto',
+            },
+            {
+                key: 'stripUnsupported',
+                type: 'toggle',
+                label: 'Strip penalties and stop strings (rejected by reasoning models)',
+                default: true,
+            },
+        ],
+        apply(generateData, values, context = {}) {
+            const effort = v(values, this.controls[0]);
+            const strip = v(values, this.controls[1]);
+
+            if (effort !== 'auto') {
+                // xhigh landed with grok-4.6; older models silently downgrade it.
+                const hasXhigh = /grok-(4\.[6-9]|4\.\d\d|[5-9])/i.test(String(context.model || ''));
+                generateData.reasoning_effort = effort === 'xhigh' && !hasXhigh ? 'high' : effort;
+            }
+
+            if (strip) {
+                generateData.$$_exclude = ['presence_penalty', 'frequency_penalty', 'stop'];
+            }
+        },
+        detect(oai) {
+            if (oai?.chat_completion_source === 'xai') return true;
+            const candidates = [
+                oai?.custom_model,
+                oai?.openrouter_model,
+                oai?.aihubmix_model,
+                oai?.linkapi_model,
+                oai?.nanogpt_model,
+                oai?.chutes_model,
+                oai?.siliconflow_model,
+            ];
+            return candidates.some((m) => m && /grok/i.test(String(m)));
+        },
+    },
+
+    {
+        id: 'deepseek-thinking',
+        displayName: 'DeepSeek (thinking + reasoning_effort)',
+        description: 'V4-Pro / V4-Flash thinking. Effort accepts low/high/max and defaults to high; medium and xhigh are folded into high upstream.',
+        overrides: ['#openai_reasoning_effort', '#openai_show_thoughts'],
+        controls: [
+            { key: 'thinking', type: 'toggle', label: 'Enable thinking', default: true },
+            {
+                key: 'effort',
+                type: 'select',
+                label: 'Reasoning effort ("auto" leaves the model default)',
+                options: ['auto', 'low', 'high', 'max'],
+                default: 'auto',
+            },
+        ],
+        apply(generateData, values) {
+            const thinking = v(values, this.controls[0]);
+            const effort = v(values, this.controls[1]);
+
+            generateData.thinking = { type: thinking ? 'enabled' : 'disabled' };
+            generateData.$$_show_thoughts = Boolean(thinking);
+
+            if (!thinking) {
+                generateData.$$_exclude = ['reasoning_effort'];
+            } else if (effort !== 'auto') {
+                generateData.reasoning_effort = effort;
+            }
+        },
+        detect(oai) {
+            if (oai?.chat_completion_source === 'deepseek') return true;
+            const candidates = [
+                oai?.custom_model,
+                oai?.openrouter_model,
+                oai?.aihubmix_model,
+                oai?.linkapi_model,
+                oai?.nanogpt_model,
+                oai?.chutes_model,
+                oai?.siliconflow_model,
+            ];
+            return candidates.some((m) => m && /deepseek/i.test(String(m)));
         },
     },
 
