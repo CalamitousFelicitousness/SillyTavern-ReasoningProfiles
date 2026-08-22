@@ -19,18 +19,57 @@ function run(id, values, model) {
     return patch;
 }
 
-/** Mirror index.js tryAutoDetect: first profile whose detect() passes wins. */
+// Mirror of SillyTavern's getChatCompletionModel switch (public/scripts/openai.js).
+// Only the sources these profiles care about; enough to prove detect() reads the
+// active source's model and nothing else.
+const MODEL_FIELD = {
+    openai: 'openai_model',
+    azure_openai: 'azure_openai_model',
+    claude: 'claude_model',
+    custom: 'custom_model',
+    deepseek: 'deepseek_model',
+    xai: 'xai_model',
+    zai: 'zai_model',
+    moonshot: 'moonshot_model',
+    openrouter: 'openrouter_model',
+    linkapi: 'linkapi_model',
+    nanogpt: 'nanogpt_model',
+    chutes: 'chutes_model',
+    siliconflow: 'siliconflow_model',
+};
+
+/** Mirror index.js tryAutoDetect: resolve the active model, first match wins. */
 function autoDetect(oai) {
+    const model = oai[MODEL_FIELD[oai.chat_completion_source]] || '';
     for (const profile of profiles) {
         if (typeof profile.detect !== 'function') continue;
-        if (profile.detect(oai)) return profile.id;
+        if (profile.detect(oai, { model })) return profile.id;
     }
     return null;
 }
 
-// oai_settings keeps every provider's model field populated at once, so a stale
-// o-series pick in the OpenAI panel is the realistic auto-detect trap.
-const STALE = { openai_model: 'o3-mini' };
+// oai_settings never clears a provider's model field, so every one of these is
+// still populated from whenever that provider was last used. Spread into each
+// detect case so a profile reading a foreign field fails loudly.
+const STALE = {
+    openai_model: 'o3-mini',
+    claude_model: 'claude-opus-5',
+    moonshot_model: 'kimi-k3',
+    xai_model: 'grok-4.6',
+    zai_model: 'glm-5.3',
+    deepseek_model: 'deepseek-v4-pro',
+    custom_model: 'qwen3-max',
+    openrouter_model: 'moonshotai/kimi-k2.6',
+    linkapi_model: 'gpt-5.5-pro',
+    nanogpt_model: 'deepseek-v4-flash',
+    chutes_model: 'glm-5.3',
+    siliconflow_model: 'qwen3-max',
+};
+
+/** A settings object on `source` whose own model field is `model`. */
+function on(source, model, extra = {}) {
+    return { ...STALE, ...extra, chat_completion_source: source, [MODEL_FIELD[source]]: model };
+}
 
 const CASES = [
     // ---- openai-effort ----
@@ -123,23 +162,59 @@ const CASES = [
         assert.strictEqual(run('deepseek-thinking', { thinking: true, effort: 'max' }, 'deepseek-v4-pro').reasoning_effort, 'max');
     }],
 
-    // ---- auto-detect ordering ----
-    ['detect: openai source', () => assert.strictEqual(autoDetect({ ...STALE, chat_completion_source: 'openai' }), 'openai-effort')],
-    ['detect: azure source', () => assert.strictEqual(autoDetect({ ...STALE, chat_completion_source: 'azure_openai' }), 'openai-effort')],
-    ['detect: claude source', () => assert.strictEqual(autoDetect({ ...STALE, chat_completion_source: 'claude' }), 'anthropic-thinking-budget')],
-    ['detect: zai source', () => assert.strictEqual(autoDetect({ ...STALE, chat_completion_source: 'zai' }), 'zai-glm')],
-    ['detect: xai wins over stale openai_model', () => assert.strictEqual(autoDetect({ ...STALE, chat_completion_source: 'xai' }), 'xai-grok')],
-    ['detect: deepseek wins over stale openai_model', () => assert.strictEqual(autoDetect({ ...STALE, chat_completion_source: 'deepseek' }), 'deepseek-thinking')],
-    ['detect: moonshot k3', () => assert.strictEqual(autoDetect({ ...STALE, chat_completion_source: 'moonshot', moonshot_model: 'kimi-k3' }), 'moonshot-kimi-k3')],
-    ['detect: moonshot k2.6', () => assert.strictEqual(autoDetect({ ...STALE, chat_completion_source: 'moonshot', moonshot_model: 'kimi-k2.6' }), 'moonshot-kimi-k2')],
-    ['detect: custom o-series', () => assert.strictEqual(autoDetect({ ...STALE, chat_completion_source: 'custom', custom_model: 'o3-mini' }), 'openai-effort')],
-    ['detect: custom grok via proxy', () => assert.strictEqual(autoDetect({ ...STALE, chat_completion_source: 'custom', custom_model: 'x-ai/grok-4.6' }), 'xai-grok')],
-    ['detect: custom z.ai url', () => assert.strictEqual(autoDetect({ ...STALE, chat_completion_source: 'custom', custom_url: 'https://api.z.ai/v1', custom_model: 'glm-5.3' }), 'zai-glm')],
+    // ---- auto-detect: every native source, all foreign fields stale ----
+    ['detect: openai', () => assert.strictEqual(autoDetect(on('openai', 'gpt-5.6')), 'openai-effort')],
+    ['detect: azure', () => assert.strictEqual(autoDetect(on('azure_openai', 'gpt-5.4')), 'openai-effort')],
+    ['detect: claude', () => assert.strictEqual(autoDetect(on('claude', 'claude-opus-5')), 'anthropic-thinking-budget')],
+    ['detect: zai', () => assert.strictEqual(autoDetect(on('zai', 'glm-5.3')), 'zai-glm')],
+    ['detect: xai', () => assert.strictEqual(autoDetect(on('xai', 'grok-4.6')), 'xai-grok')],
+    ['detect: deepseek', () => assert.strictEqual(autoDetect(on('deepseek', 'deepseek-v4-pro')), 'deepseek-thinking')],
+    ['detect: moonshot k3', () => assert.strictEqual(autoDetect(on('moonshot', 'kimi-k3')), 'moonshot-kimi-k3')],
+    ['detect: moonshot k2.6', () => assert.strictEqual(autoDetect(on('moonshot', 'kimi-k2.6')), 'moonshot-kimi-k2')],
+
+    // ---- auto-detect: regressions for reading foreign model fields ----
+    // Reported symptom: switching to DeepSeek selected the Kimi profile because
+    // moonshot_model / openrouter_model still held a Kimi id from earlier use.
+    ['detect: deepseek is not hijacked by a stale Kimi model', () => {
+        assert.strictEqual(autoDetect(on('deepseek', 'deepseek-v4-pro', { moonshot_model: 'kimi-k3', openrouter_model: 'moonshotai/kimi-k3' })), 'deepseek-thinking');
+    }],
+    ['detect: xai is not hijacked by a stale Kimi model', () => {
+        assert.strictEqual(autoDetect(on('xai', 'grok-4.6', { moonshot_model: 'kimi-k3' })), 'xai-grok');
+    }],
+    ['detect: zai is not hijacked by a stale Qwen3 model', () => {
+        assert.strictEqual(autoDetect(on('zai', 'glm-5.3', { custom_model: 'qwen3-max' })), 'zai-glm');
+    }],
+    ['detect: openai is not hijacked by a stale Grok model', () => {
+        assert.strictEqual(autoDetect(on('openai', 'gpt-5.6', { xai_model: 'grok-4.6' })), 'openai-effort');
+    }],
+    ['detect: moonshot is not hijacked by a stale o-series model', () => {
+        assert.strictEqual(autoDetect(on('moonshot', 'kimi-k3', { openai_model: 'o3-mini' })), 'moonshot-kimi-k3');
+    }],
+
+    // ---- auto-detect: models reached through an aggregator still resolve ----
+    ['detect: kimi k3 via openrouter', () => assert.strictEqual(autoDetect(on('openrouter', 'moonshotai/kimi-k3')), 'moonshot-kimi-k3')],
+    ['detect: kimi k2.6 via nanogpt', () => assert.strictEqual(autoDetect(on('nanogpt', 'moonshotai/kimi-k2.6')), 'moonshot-kimi-k2')],
+    ['detect: grok via openrouter', () => assert.strictEqual(autoDetect(on('openrouter', 'x-ai/grok-4.6')), 'xai-grok')],
+    ['detect: glm via chutes', () => assert.strictEqual(autoDetect(on('chutes', 'zai-org/glm-5.3')), 'zai-glm')],
+    ['detect: deepseek via openrouter', () => assert.strictEqual(autoDetect(on('openrouter', 'deepseek/deepseek-v4-pro')), 'deepseek-thinking')],
+    ['detect: gpt-5 via linkapi', () => assert.strictEqual(autoDetect(on('linkapi', 'gpt-5.5-pro')), 'openai-effort')],
+    ['detect: qwen3 via siliconflow', () => assert.strictEqual(autoDetect(on('siliconflow', 'Qwen/Qwen3-235B')), 'qwen3-template-kwargs')],
+    ['detect: custom o-series', () => assert.strictEqual(autoDetect(on('custom', 'o3-mini')), 'openai-effort')],
+    ['detect: custom z.ai url', () => assert.strictEqual(autoDetect(on('custom', 'glm-5.3', { custom_url: 'https://api.z.ai/v1' })), 'zai-glm')],
 
     // ---- registry hygiene ----
     ['every profile id is unique', () => {
         const ids = profiles.map(p => p.id);
         assert.strictEqual(new Set(ids).size, ids.length);
+    }],
+    ['no detect() reads a *_model field off oai_settings', () => {
+        // The active model arrives via ctx.model. Reading oai_settings directly is
+        // the bug this suite exists to prevent, so assert on the source text.
+        for (const p of profiles) {
+            if (typeof p.detect !== 'function') continue;
+            const src = p.detect.toString();
+            assert.ok(!/_model\b/.test(src), `${p.id} detect() reads a *_model field: ${src}`);
+        }
     }],
     ['every select default is one of its options', () => {
         for (const p of profiles) {

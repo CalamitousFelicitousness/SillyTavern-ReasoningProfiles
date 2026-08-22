@@ -389,7 +389,9 @@ function tryAutoDetect({ silent = false } = {}) {
     for (const profile of profiles) {
         if (typeof profile.detect !== 'function') continue;
         try {
-            if (profile.detect(oai_settings)) {
+            // Resolved once: detect() must never read a *_model field itself,
+            // since every provider's field stays populated after you switch away.
+            if (profile.detect(oai_settings, { model: currentModel() })) {
                 if (settings.profileId !== profile.id) {
                     settings.profileId = profile.id;
                     saveSettingsDebounced();

@@ -13,7 +13,10 @@
  *     controls:    Array of control descriptors (see below)
  *     normalize?:  (values) => sanitized values. Pure. Called in UI and apply.
  *     apply:       (generate_data, values, ctx) => void. Mutates in place.
- *     detect?:     (oai_settings) => boolean. Used by auto-detect.
+ *     detect?:     (oai_settings, ctx) => boolean. Used by auto-detect.
+ *                  ctx.model is the model of the ACTIVE source. Never read a
+ *                  *_model field off oai_settings: every provider's field stays
+ *                  populated, so a stale one matches long after you switched away.
  *   }
  *
  * Control descriptor shape:
@@ -156,14 +159,10 @@ export const profiles = Object.freeze([
             }
             generateData.reasoning_effort = effective;
         },
-        detect(oai) {
+        detect(oai, context = {}) {
             const source = oai?.chat_completion_source;
             if (source === 'openai' || source === 'azure_openai') return true;
-            // openai_model belongs to the OpenAI panel and keeps its last value on
-            // other sources. Auto-detect is first-match-wins and this profile is
-            // first, so testing it unscoped would shadow every provider below.
-            if (source !== 'custom') return false;
-            return /(^|\/)(o1|o3|o5|gpt-5)/i.test(String(oai?.custom_model || ''));
+            return /(^|\/)(o1|o3|o5|gpt-5)/i.test(String(context.model || ''));
         },
     },
 
@@ -389,13 +388,13 @@ export const profiles = Object.freeze([
                 generateData.reasoning_effort = resolved.effort;
             }
         },
-        detect(oai) {
+        detect(oai, context = {}) {
             if (oai?.chat_completion_source === 'zai') return true;
-            if (oai?.chat_completion_source === 'custom') {
-                const url = String(oai?.custom_url || '');
-                return /z\.ai|bigmodel\.cn/i.test(url);
+            if (oai?.chat_completion_source === 'custom'
+                && /z\.ai|bigmodel\.cn/i.test(String(oai?.custom_url || ''))) {
+                return true;
             }
-            return false;
+            return /(^|\/)glm-/i.test(String(context.model || ''));
         },
     },
 
@@ -415,17 +414,8 @@ export const profiles = Object.freeze([
             };
             generateData.$$_show_thoughts = Boolean(thinking);
         },
-        detect(oai) {
-            const candidates = [
-                oai?.custom_model,
-                oai?.openrouter_model,
-                oai?.chutes_model,
-                oai?.siliconflow_model,
-                oai?.nanogpt_model,
-                oai?.aimlapi_model,
-                oai?.aihubmix_model,
-            ];
-            return candidates.some((m) => m && /qwen-?3/i.test(String(m)));
+        detect(oai, context = {}) {
+            return /qwen-?3/i.test(String(context.model || ''));
         },
     },
 
@@ -480,20 +470,8 @@ export const profiles = Object.freeze([
                 generateData.frequency_penalty = 0;
             }
         },
-        detect(oai) {
-            if (oai?.chat_completion_source === 'moonshot') {
-                return /kimi-k3/i.test(String(oai?.moonshot_model || ''));
-            }
-            const candidates = [
-                oai?.custom_model,
-                oai?.openrouter_model,
-                oai?.aihubmix_model,
-                oai?.linkapi_model,
-                oai?.nanogpt_model,
-                oai?.chutes_model,
-                oai?.siliconflow_model,
-            ];
-            return candidates.some((m) => m && /kimi-k3/i.test(String(m)));
+        detect(oai, context = {}) {
+            return /kimi-k3/i.test(String(context.model || ''));
         },
     },
 
@@ -524,20 +502,8 @@ export const profiles = Object.freeze([
             // K2.x rejects reasoning_effort, so drop whatever ST resolved.
             generateData.$$_exclude = ['reasoning_effort'];
         },
-        detect(oai) {
-            if (oai?.chat_completion_source === 'moonshot') {
-                return /kimi-k2/i.test(String(oai?.moonshot_model || ''));
-            }
-            const candidates = [
-                oai?.custom_model,
-                oai?.openrouter_model,
-                oai?.aihubmix_model,
-                oai?.linkapi_model,
-                oai?.nanogpt_model,
-                oai?.chutes_model,
-                oai?.siliconflow_model,
-            ];
-            return candidates.some((m) => m && /kimi-k2/i.test(String(m)));
+        detect(oai, context = {}) {
+            return /kimi-k2/i.test(String(context.model || ''));
         },
     },
 
@@ -581,18 +547,9 @@ export const profiles = Object.freeze([
                 generateData.$$_exclude = ['presence_penalty', 'frequency_penalty', 'stop'];
             }
         },
-        detect(oai) {
+        detect(oai, context = {}) {
             if (oai?.chat_completion_source === 'xai') return true;
-            const candidates = [
-                oai?.custom_model,
-                oai?.openrouter_model,
-                oai?.aihubmix_model,
-                oai?.linkapi_model,
-                oai?.nanogpt_model,
-                oai?.chutes_model,
-                oai?.siliconflow_model,
-            ];
-            return candidates.some((m) => m && /grok/i.test(String(m)));
+            return /(^|\/)grok-/i.test(String(context.model || ''));
         },
     },
 
@@ -624,18 +581,9 @@ export const profiles = Object.freeze([
                 generateData.reasoning_effort = effort;
             }
         },
-        detect(oai) {
+        detect(oai, context = {}) {
             if (oai?.chat_completion_source === 'deepseek') return true;
-            const candidates = [
-                oai?.custom_model,
-                oai?.openrouter_model,
-                oai?.aihubmix_model,
-                oai?.linkapi_model,
-                oai?.nanogpt_model,
-                oai?.chutes_model,
-                oai?.siliconflow_model,
-            ];
-            return candidates.some((m) => m && /deepseek/i.test(String(m)));
+            return /(^|\/)deepseek-/i.test(String(context.model || ''));
         },
     },
 

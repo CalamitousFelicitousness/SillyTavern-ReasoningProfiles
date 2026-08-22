@@ -59,21 +59,32 @@ The extension must be cloned into a folder named exactly `SillyTavern-ReasoningP
 
 When "Auto-select profile" is enabled, the extension listens for chat completion source and model changes and switches profiles based on:
 
+"Active model" below always means the model of the currently selected source,
+resolved through SillyTavern's own `getChatCompletionModel()`. Reaching a model
+through an aggregator still matches, because the aggregator's model ID is the
+active one (`moonshotai/kimi-k3` on OpenRouter matches the Kimi K3 row).
+
 | Profile | Triggers when |
 | --- | --- |
-| OpenAI reasoning_effort | Source is OpenAI or Azure OpenAI, or the Custom model matches `o1`, `o3`, `o5`, `gpt-5` |
+| OpenAI reasoning_effort | Source is OpenAI or Azure OpenAI, or the active model matches `o1`, `o3`, `o5`, `gpt-5` |
 | Anthropic thinking (adaptive / enabled / disabled) | Source is Claude |
 | BytePlus Seed | Source is Custom and the custom URL contains `byteplus.com` or `bytepluses.com` |
-| Z.AI GLM | Source is Z.AI, or the Custom URL contains `z.ai` or `bigmodel.cn` |
-| Qwen3 chat_template_kwargs | Any active model ID matches `qwen3` or `qwen-3` |
-| Moonshot Kimi K3 | Source is Moonshot with a `kimi-k3` model, or any other active model ID matches `kimi-k3` |
-| Moonshot Kimi K2.x | Source is Moonshot with a `kimi-k2` model, or any other active model ID matches `kimi-k2` |
-| xAI Grok | Source is xAI, or any other active model ID matches `grok` |
-| DeepSeek | Source is DeepSeek, or any other active model ID matches `deepseek` |
+| Z.AI GLM | Source is Z.AI, the Custom URL contains `z.ai` or `bigmodel.cn`, or the active model matches `glm-` |
+| Qwen3 chat_template_kwargs | Active model matches `qwen3` or `qwen-3` |
+| Moonshot Kimi K3 | Active model matches `kimi-k3` |
+| Moonshot Kimi K2.x | Active model matches `kimi-k2` |
+| xAI Grok | Source is xAI, or the active model matches `grok-` |
+| DeepSeek | Source is DeepSeek, or the active model matches `deepseek-` |
 
 Auto-detect only changes the preselected profile. Your per-profile control values are never overwritten.
 
-Matching is first-hit in registry order, so a profile's `detect()` must only look at model fields that belong to the active source. SillyTavern keeps every provider's model field populated at once, so testing an unrelated one shadows every profile below it.
+Matching is first-hit in registry order, so ordering and precision both matter.
+`detect(oai_settings, ctx)` receives the resolved active model as `ctx.model`,
+and it must never read a `*_model` field off `oai_settings` directly:
+SillyTavern keeps every provider's model field populated at once and never clears
+them, so a leftover value matches long after you switched away. That is what made
+selecting DeepSeek pick the Kimi profile when `moonshot_model` still held a Kimi
+ID. `tests/profiles.test.mjs` asserts no `detect()` reads those fields.
 
 ## How injection works
 
@@ -113,7 +124,7 @@ Profiles live in `profiles.js` as plain objects in a frozen array. Adding a new 
         generate_data.my_custom_field = values.thinking;
         delete generate_data.reasoning_effort;
     },
-    detect(oai_settings) {
+    detect(oai_settings, { model }) {
         return oai_settings?.chat_completion_source === 'my-source';
     },
 }
